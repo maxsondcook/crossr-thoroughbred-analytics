@@ -1,95 +1,219 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { apiGet, horseHref } from "../../../lib/api";
 import { isStarred, toggleStar, saveFavorite } from "../../../lib/barn";
 import PedigreeChart from "../../../components/PedigreeChart";
+import FemaleFamily from "../../../components/FemaleFamily";
+import {
+  horseHrefWithReturn,
+  parseSalesReturn,
+  rememberSalesVisit,
+  salesHref,
+} from "../../../lib/salesNav";
 
 function money(n) {
-  if (n == null) return "—";
-  return `$${Number(n).toLocaleString()}`;
+  if (n == null || n === "") return "—";
+  if (typeof n === "string" && /\$/.test(n)) return n;
+  const num = Number(n);
+  if (!Number.isFinite(num)) return String(n);
+  return `$${num.toLocaleString()}`;
 }
 
-function FoalLine({ p }) {
-  const sexBit = p.sex ? `${p.sex}. ` : "";
-  const name = p.status || p.is_subject ? p.name.toUpperCase() : p.name;
+function pickStat(source, ...keys) {
+  if (!source || typeof source !== "object") return null;
+  for (const key of keys) {
+    const value = source[key];
+    if (value != null && value !== "" && value !== "N/A") return value;
+  }
+  return null;
+}
+
+function formatStatValue(value) {
+  if (value == null || value === "") return null;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return null;
+    return Number.isInteger(value) ? String(value) : String(value);
+  }
+  return String(value);
+}
+
+function collectStatCards(source, fields) {
+  const cards = [];
+  for (const field of fields) {
+    const value = formatStatValue(pickStat(source, ...(field.keys || [field.label])));
+    if (value == null) continue;
+    cards.push({ label: field.label, value });
+  }
+  return cards;
+}
+
+const RACING_STAT_FIELDS = [
+  { label: "Crops", keys: ["Crops"] },
+  { label: "Foals", keys: ["Foals"] },
+  { label: "Crops of Racing Age", keys: ["Crops of Racing Age"] },
+  { label: "Foals of Racing Age", keys: ["Foals of Racing Age"] },
+  { label: "Champions", keys: ["Champions"] },
+  { label: "Graded Blacktype Winners", keys: ["Graded Blacktype Winners"] },
+  { label: "Blacktype Winners", keys: ["Blacktype Winners"] },
+  { label: "Blacktype Placers", keys: ["Blacktype Placers"] },
+  { label: "Starters", keys: ["Starters"] },
+  { label: "Starters %", keys: ["Starters %", "Starters%"] },
+  { label: "Winners %", keys: ["Winners %", "Winners%", "Winners"] },
+  { label: "Blacktype Winners %", keys: ["Blacktype Winners %", "Blacktype Winners%", "Black Type %", "BTW %"] },
+  { label: "Blacktype Placers %", keys: ["Blacktype Placers %", "Blacktype Placers%"] },
+  { label: "Wins %", keys: ["Wins %", "Wins%"] },
+  { label: "Placings %", keys: ["Placings %", "Placings%"] },
+  { label: "Comparable Index", keys: ["Comparable Index", "CI"] },
+  { label: "Avg Distance Raced", keys: ["Avg Distance Raced"] },
+  { label: "Avg Winning Distance", keys: ["Avg Winning Distance"] },
+  { label: "Avg Max Win Distance", keys: ["Avg Max Win Distance"] },
+  { label: "Avg Min Win Distance", keys: ["Avg Min Win Distance"] },
+];
+
+const EARNINGS_STAT_FIELDS = [
+  { label: "Earnings", keys: ["Earnings", "Total Earnings"] },
+  { label: "Avg Earnings / starter", keys: ["Avg Earnings/starter", "Average Earnings Per Runner", "Avg Earnings"] },
+  { label: "Avg Earnings / start", keys: ["Avg Earnings/start"] },
+  { label: "Median Earnings", keys: ["Median Earnings"] },
+  { label: "Avg Earnings Index", keys: ["Avg Earnings Index", "AEI"] },
+];
+
+const LEGACY_STAT_FIELDS = [
+  { label: "Total Earnings", keys: ["Total Earnings"] },
+  { label: "Average Progeny Win Distance", keys: ["Average Progeny Win Distance"] },
+  { label: "GSW / G1W Ratio", keys: ["GSW / G1W Ratio"] },
+];
+
+function ProgenyStatSection({ title, cards }) {
+  if (!cards.length) return null;
   return (
-    <div className={`ff-foal${p.is_subject ? " subject" : ""}${p.status ? " stakes" : ""}`}>
-      <Link href={horseHref(p.name)}>{name}</Link>
-      {p.year ? <span className="yr"> ({p.year})</span> : null}
-      {p.sire ? <> ({sexBit}by <Link href={horseHref(p.sire)}>{p.sire}</Link>)</> : null}
-      {p.is_subject ? ". Black-type winner, below." : p.status ? `. ${p.status}.` : "."}
-      {(p.races || []).length ? ` ${(p.races).join(", ")}.` : null}
-      {(p.produce || []).map((g) => (
-        <div className="ff-grand" key={`${g.name}-${g.sire}`}>
-          Dam of <Link href={horseHref(g.name)}>{g.status ? g.name.toUpperCase() : g.name}</Link>
-          {g.sire ? <> ({g.sex ? `${g.sex}. ` : ""}by <Link href={horseHref(g.sire)}>{g.sire}</Link>)</> : null}
-          {g.status ? `. ${g.status}.` : "."}
-          {(g.races || []).length ? ` ${g.races.join(", ")}.` : null}
-        </div>
-      ))}
+    <div className="progeny-stat-section">
+      <h5>{title}</h5>
+      <div className="stats-grid">
+        {cards.map((card) => (
+          <div className="stat-box" key={`${title}-${card.label}`}>
+            <span>{card.label}</span>
+            <strong>{card.value}</strong>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
 
-export default function HorsePage() {
+function HorsePage() {
   const { name } = useParams();
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const decoded = decodeURIComponent(name || "");
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [tick, setTick] = useState(0);
+  const [rankList, setRankList] = useState("leading_sire");
+  const salesReturn = useMemo(() => parseSalesReturn(searchParams), [searchParams]);
+  const hrefFor = useMemo(
+    () => (horseName) => (salesReturn ? horseHrefWithReturn(horseName, salesReturn) : horseHref(horseName)),
+    [salesReturn],
+  );
+
+  useEffect(() => {
+    if (salesReturn) rememberSalesVisit(salesReturn, decoded);
+  }, [salesReturn, decoded]);
 
   useEffect(() => {
     setData(null);
+    setRankList("leading_sire");
     apiGet(`/api/horses/${encodeURIComponent(decoded)}`)
-      .then(setData)
+      .then((payload) => {
+        setData(payload);
+        const lists = (payload && payload.sire_rankings && payload.sire_rankings.lists) || [];
+        const preferred = lists.find((list) => list.id === "leading_sire") || lists[0];
+        setRankList(preferred ? preferred.id : "leading_sire");
+      })
       .catch((e) => setError(e.message));
   }, [decoded]);
 
+  function backToSale() {
+    if (!salesReturn) {
+      router.back();
+      return;
+    }
+    router.push(salesHref(salesReturn));
+  }
+
   if (error) return <p className="error">{error}</p>;
   if (!data) return <p className="empty">Loading profile…</p>;
+  if (data.ambiguous) {
+    return (
+      <div className="panel">
+        {salesReturn ? (
+          <div className="sales-return-bar">
+            <button className="ghost" type="button" onClick={backToSale}>← Back to sale</button>
+            <button className="ghost" type="button" onClick={backToSale}>Close</button>
+          </div>
+        ) : null}
+        <h2>Which {data.name}?</h2>
+        <p className="sub">Multiple horses named {data.name} are in the pedigree database. Choose a foaling year.</p>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
+          {(data.years || []).map((year) => (
+            <Link key={year} className="primary" href={hrefFor(`${data.name} (${year})`)}>
+              {data.name} ({year})
+            </Link>
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   const s = data.stallion || {};
   const racing = s.progeny_racing || {};
   const earn = s.progeny_earnings || {};
+  const legacy = s.legacy_progeny || {};
+  const racingCards = collectStatCards(racing, RACING_STAT_FIELDS);
+  const earningsCards = collectStatCards(earn, EARNINGS_STAT_FIELDS);
+  const legacyCards = collectStatCards(legacy, LEGACY_STAT_FIELDS);
+  const hasProgenyStats = racingCards.length || earningsCards.length || legacyCards.length;
   const totals = data.race_totals || {};
   const family = data.female_family || [];
+  const bmsRank = s.broodmare_rank || (data.broodmare_sire || []).find((row) => row.rank)?.rank;
+  const bmsCountLabel = (data.broodmare_sire || []).find((row) => row.count_label)?.count_label || "Runners";
+  const rankingMeta = data.sire_rankings || {};
+  const RANK_LISTS = rankingMeta.lists || [
+    { id: "leading_sire", label: "Leading Sire Rankings", group: "sire-list" },
+    { id: "mares_bred", label: "Mares Bred Rankings", group: "book" },
+    { id: "stud_fee", label: "Stud Fee Rankings", group: "book" },
+  ];
+  const rankingRows = (rankingMeta.rows && rankingMeta.rows[rankList]) || [];
+  const sire-listLists = RANK_LISTS.filter((list) => list.group !== "book");
+  const bookLists = RANK_LISTS.filter((list) => list.group === "book");
+  const activeRankList = RANK_LISTS.find((list) => list.id === rankList) || {};
+  const metricKey = activeRankList.metric;
+  const metricLabel = activeRankList.metric_label;
 
   return (
     <div className="dash">
+      {salesReturn ? (
+        <div className="sales-return-bar dash-span">
+          <button className="primary" type="button" onClick={backToSale}>
+            ← Back to sale
+            {salesReturn.catalogTitle || salesReturn.hip
+              ? ` · ${salesReturn.catalogTitle || "Hip"} ${salesReturn.hip ? `#${salesReturn.hip}` : ""}`
+              : ""}
+          </button>
+          <button className="ghost" type="button" onClick={backToSale}>Close</button>
+        </div>
+      ) : null}
       <div>
         <div className="panel">
           <h4>SALES CATALOG PEDIGREE</h4>
-          <PedigreeChart tree={data.pedigree} showSubject={false} />
+          <PedigreeChart tree={data.pedigree} showSubject={false} hrefFor={hrefFor} />
         </div>
         <div className="panel family-panel" style={{ marginTop: 12 }}>
           <h4>FEMALE FAMILY</h4>
-          {family.length === 0 ? (
-            <p className="empty">No dam line on file for this horse yet.</p>
-          ) : family.map((d) => (
-            <div className="ff-block" key={d.ordinal}>
-              <div className="ff-ord">{d.ordinal}</div>
-              <div className="ff-head">
-                <Link href={horseHref(d.name)}>{(d.name || "").toUpperCase()}</Link>
-                {d.year ? ` (${d.year})` : ""}
-                {d.sire ? <>, by <Link href={horseHref(d.sire)}>{d.sire}</Link>.</> : "."}
-                {d.status ? ` ${d.status}.` : ""}
-              </div>
-              <div className="ff-racing">
-                {(d.racing || []).length
-                  ? d.racing.join("; ")
-                  : "Racing record not on file."}
-              </div>
-              <div className="ff-prod-label">Produce</div>
-              {(d.produce || []).length === 0 ? (
-                <p className="empty">No produce on file yet.</p>
-              ) : (
-                d.produce.map((p) => <FoalLine key={`${p.name}-${p.sire}`} p={p} />)
-              )}
-            </div>
-          ))}
+          <FemaleFamily family={family} hrefFor={hrefFor} />
         </div>
       </div>
 
@@ -108,6 +232,10 @@ export default function HorsePage() {
             <div className="kpi">
               <span>Sire Rank</span>
               <b className="muted">{s.rank ? `#${s.rank}` : "NA"}</b>
+            </div>
+            <div className="kpi">
+              <span>BMS Rank</span>
+              <b className="muted">{bmsRank ? `#${bmsRank}` : "NA"}</b>
             </div>
           </div>
         </div>
@@ -171,6 +299,53 @@ export default function HorsePage() {
             </div>
           </div>
         ) : null}
+        {data.stallion && RANK_LISTS.length ? (
+          <div style={{ marginTop: 16 }}>
+            <h4>STALLION RANKINGS</h4>
+            <select
+              value={rankList}
+              onChange={(e) => setRankList(e.target.value)}
+              aria-label="Ranking list"
+              style={{ margin: "8px 0 12px", padding: "6px 10px" }}
+            >
+              {sire-listLists.map((list) => (
+                <option key={list.id} value={list.id}>{list.label}</option>
+              ))}
+              {bookLists.length ? (
+                <optgroup label="Book">
+                  {bookLists.map((list) => (
+                    <option key={list.id} value={list.id}>{list.label}</option>
+                  ))}
+                </optgroup>
+              ) : null}
+            </select>
+            <div className="history-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Year</th>
+                    <th>Rank</th>
+                    {metricLabel ? <th>{metricLabel}</th> : null}
+                  </tr>
+                </thead>
+                <tbody>
+                  {rankingRows.map((row) => (
+                    <tr key={row.year}>
+                      <td>{row.year}</td>
+                      <td>{row.rank ? `#${row.rank}` : "N/A"}</td>
+                      {metricKey === "earnings" ? (
+                        <td className="money">{row.earnings != null ? money(row.earnings) : "—"}</td>
+                      ) : null}
+                      {metricKey === "stud_fee" ? (
+                        <td className="money">{row.stud_fee || (row.stud_fee_num != null ? money(row.stud_fee_num) : "—")}</td>
+                      ) : null}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : null}
         {s.career_highlight ? (
           <div className="notes" style={{ marginTop: 16 }}>{s.career_highlight}</div>
         ) : null}
@@ -182,46 +357,67 @@ export default function HorsePage() {
       </div>
 
       <div>
-        <div className="panel">
-          <h4>PROGENY STATISTICS</h4>
-          <div className="stats-grid">
-            <div className="stat-box">
-              <span>Crops / Foals</span>
-              <strong>{racing.Crops || "—"} / {racing.Foals || "—"}</strong>
-            </div>
-            <div className="stat-box">
-              <span>Winners %</span>
-              <strong>{racing["Winners%"] || racing["Winners %"] || racing.Winners || "—"}</strong>
-            </div>
-            <div className="stat-box">
-              <span>Blacktype %</span>
-              <strong>{racing["Blacktype Winners%"] || racing["Black Type %"] || racing["BTW %"] || "—"}</strong>
-            </div>
-            <div className="stat-box">
-              <span>Avg Earnings</span>
-              <strong>{earn["Avg Earnings/starter"] || earn["Average Earnings Per Runner"] || earn["Avg Earnings"] || "—"}</strong>
+        {(data.broodmare_sire || []).length ? (
+          <div className="panel" style={{ marginBottom: 12 }}>
+            <h4>BROODMARE SIRE</h4>
+            <div className="history-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Year</th>
+                    <th>Rank</th>
+                    <th>Earnings $</th>
+                    <th>{bmsCountLabel}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.broodmare_sire.map((row) => (
+                    <tr key={row.year}>
+                      <td>{row.year}</td>
+                      <td>{row.rank ? `#${row.rank}` : "—"}</td>
+                      <td className="money">{row.earnings != null ? money(row.earnings) : "—"}</td>
+                      <td>{row.count ?? "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
+        ) : null}
+        <div className="panel progeny-stats-panel">
+          <h4>PROGENY STATISTICS</h4>
+          {hasProgenyStats ? (
+            <div className="progeny-stats-scroll">
+              <ProgenyStatSection title="Racing" cards={racingCards} />
+              <ProgenyStatSection title="Earnings" cards={earningsCards} />
+              <ProgenyStatSection title="Legacy" cards={legacyCards} />
+            </div>
+          ) : (
+            <p className="catalog-empty">No progeny statistics on file yet.</p>
+          )}
         </div>
         <div className="panel" style={{ marginTop: 12 }}>
-          <h4>SUCCESSFUL CROSSES</h4>
+          <h4>TOP PROGENY</h4>
           {(data.top_progeny || []).length ? (
             <table>
               <thead>
-                <tr><th>Horse</th><th>Broodmare Sire</th><th>Class</th></tr>
+                <tr><th>Horse</th><th>Broodmare Sire</th><th>Class</th><th>Earnings</th></tr>
               </thead>
               <tbody>
-                {(data.top_progeny || []).map((p) => (
+                {[...data.top_progeny]
+                  .sort((a, b) => (Number(b.earnings) || 0) - (Number(a.earnings) || 0))
+                  .map((p) => (
                   <tr key={p.name}>
-                    <td><Link href={horseHref(p.name)}>{p.name}</Link></td>
+                    <td><Link href={hrefFor(p.name)}>{p.name}</Link></td>
                     <td>{p.broodmare_sire}</td>
                     <td>{p.class}</td>
+                    <td className="money">{p.earnings != null ? money(p.earnings) : (p.earnings_display || "—")}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           ) : (
-            <p className="catalog-empty">No successful crosses recorded for this stallion yet.</p>
+            <p className="catalog-empty">No top progeny recorded for this stallion yet.</p>
           )}
         </div>
       </div>
@@ -230,8 +426,20 @@ export default function HorsePage() {
         <button onClick={() => { toggleStar(data.name); saveFavorite(data.name); setTick((n) => n + 1); }} title="Star">
           {isStarred(data.name) && tick >= 0 ? "★" : "☆"}
         </button>
-        <Link href="/stallions" title="Back">↔</Link>
+        {salesReturn ? (
+          <button type="button" onClick={backToSale} title="Back to sale">←</button>
+        ) : (
+          <Link href="/stallions" title="Back">↔</Link>
+        )}
       </div>
     </div>
+  );
+}
+
+export default function HorsePageSuspense() {
+  return (
+    <Suspense fallback={<p className="empty">Loading profile…</p>}>
+      <HorsePage />
+    </Suspense>
   );
 }
