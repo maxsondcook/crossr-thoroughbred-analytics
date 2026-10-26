@@ -312,7 +312,68 @@ def _surface_from_distance(dist_str):
     return "track"
 
 
+# (records list, summaries) pairs, newest last. load_stakes_data returns the same
+# list until the race tables change, so identity is a safe cache key.
+_SUMMARY_CACHE = []
+
+
 def build_horse_summaries(records):
+    """Cached _build_horse_summaries: several panels per request ask for the same summaries."""
+    for cached_records, summaries in _SUMMARY_CACHE:
+        if cached_records is records:
+            return summaries
+    summaries = _build_horse_summaries(records)
+    _SUMMARY_CACHE.append((records, summaries))
+    del _SUMMARY_CACHE[:-4]
+    return summaries
+
+
+_SURFACE_CACHE = {}
+_PARENTS_CACHE = (None, None, 0, {})
+
+
+def winner_parents(pedigree_db, summaries):
+    """Cleaned winner name -> (sire, dam, damsire) labels from the pedigree DB.
+
+    Pedigrees are stored compressed; decoding every stakes winner's tree in
+    several loops per request was seconds of each suggestion and report.
+    """
+    global _PARENTS_CACHE
+    cached_summaries, cached_db, size, parents = _PARENTS_CACHE
+    if cached_summaries is summaries and cached_db is pedigree_db and size == len(pedigree_db):
+        return parents
+    parents = {}
+    for h_name in summaries:
+        clean_h = main.clean_horse_name(h_name)
+        if not clean_h or clean_h not in pedigree_db:
+            continue
+        ped = pedigree_db[clean_h] or {}
+        sire_node = ped.get("Sire") or {}
+        sire = sire_node.get("Horse", "") if isinstance(sire_node, dict) else str(sire_node or "")
+        dam_node = ped.get("Dam") or {}
+        dam = dam_node.get("Horse", "") if isinstance(dam_node, dict) else str(dam_node or "")
+        damsire = get_mare_sire_from_pedigree(dam_node) if isinstance(dam_node, dict) else ""
+        parents[clean_h] = (sire, dam, damsire)
+    _PARENTS_CACHE = (summaries, pedigree_db, len(pedigree_db), parents)
+    return parents
+
+
+def _records_on_surface(records, surface):
+    """Stakes records run on dirt or turf (same list object per source list, so summaries cache)."""
+    hit = _SURFACE_CACHE.get(surface)
+    if hit and hit[0] is records:
+        return hit[1]
+    picked = []
+    for r in records:
+        dist_str = str(r.get("Distance", "")).upper()
+        r_surf = "dirt" if "(D)" in dist_str else "turf" if "(T)" in dist_str else "track"
+        if r_surf == surface:
+            picked.append(r)
+    _SURFACE_CACHE[surface] = (records, picked)
+    return picked
+
+
+def _build_horse_summaries(records):
     """Per-horse summaries of black-type winners. Only Place==1 rows are wins.
 
     The race table also holds non-stakes wins (allowance, maiden, ...). Those
@@ -394,19 +455,39 @@ def check_inbreeding_failsafe(stallion_ped, mare_ped, max_generation=3):
     collect_ancestors(mare_ped, 1, mare_anc)
     return len(stallion_anc.intersection(mare_anc)) > 0
 
+_RANK_BY_NAME = None
+_PROFILE_INDEX = (None, 0, {})
+
+
+def _rank_by_name():
+    global _RANK_BY_NAME
+    if _RANK_BY_NAME is None:
+        _RANK_BY_NAME = {}
+        for idx, r_name in enumerate(RAW_RANKING_ORDER, 1):
+            _RANK_BY_NAME.setdefault(main.clean_horse_name(r_name), str(idx))
+    return _RANK_BY_NAME
+
+
+def _profiles_by_name(all_profiles):
+    """Cleaned name -> first matching stud card. Rebuilt when a different book is passed in.
+
+    get_profile_meta runs thousands of times per suggestion / report; scanning
+    every card each time was most of a 60s request.
+    """
+    global _PROFILE_INDEX
+    book_id, size, index = _PROFILE_INDEX
+    if book_id != id(all_profiles) or size != len(all_profiles):
+        index = {}
+        for k, v in all_profiles.items():
+            index.setdefault(main.clean_horse_name(k), v)
+        _PROFILE_INDEX = (id(all_profiles), len(all_profiles), index)
+    return index
+
+
 def get_profile_meta(name, all_profiles):
     clean_name = main.clean_horse_name(name)
-    rank_val = "N/A"
-    for idx, r_name in enumerate(RAW_RANKING_ORDER, 1):
-        if main.clean_horse_name(r_name) == clean_name:
-            rank_val = str(idx)
-            break
-
-    profile = {}
-    for k, v in all_profiles.items():
-        if main.clean_horse_name(k) == clean_name:
-            profile = v
-            break
+    rank_val = _rank_by_name().get(clean_name, "N/A")
+    profile = _profiles_by_name(all_profiles).get(clean_name, {})
 
     raw_fee = profile.get("Stud Fee", 0)
     try:
@@ -490,12 +571,7 @@ def suggest_matings(pedigree_db, all_profiles, mare_name, surface_pref="neither"
 
     raw_records = load_stakes_data()
     if surface in ["dirt", "turf"]:
-        filtered_records = []
-        for r in raw_records:
-            dist_str = str(r.get("Distance", ""))
-            r_surf = "dirt" if "(D)" in dist_str.upper() else "turf" if "(T)" in dist_str.upper() else "track"
-            if r_surf == surface:
-                filtered_records.append(r)
+        filtered_records = _records_on_surface(raw_records, surface)
     else:
         filtered_records = raw_records
 
@@ -504,16 +580,14 @@ def suggest_matings(pedigree_db, all_profiles, mare_name, surface_pref="neither"
     direct_progeny_clean_names = set()
     mare_sire_ancestry = get_sire_line_ancestry(mating_damsire, node=mare_pedigree.get("Sire"))
 
+    parents = winner_parents(pedigree_db, horse_summaries)
     for h_name, h in horse_summaries.items():
         clean_h = main.clean_horse_name(h_name)
-        if clean_h in pedigree_db:
-            h_ped = pedigree_db[clean_h]
-            dam_node = h_ped.get("Dam", {})
-            dam_name = dam_node.get("Horse", "") if isinstance(dam_node, dict) else str(dam_node)
+        if clean_h in parents:
+            sire_name, dam_name, _ = parents[clean_h]
             if main.clean_horse_name(dam_name) == clean_mare:
                 direct_progeny_clean_names.add(clean_h)
-                sire_node = h_ped.get("Sire", {})
-                sire_name = sire_node.get("Horse", "Unknown Stallion") if isinstance(sire_node, dict) else str(sire_node)
+                sire_name = sire_name or "Unknown Stallion"
                 clean_sire = main.clean_horse_name(sire_name)
                 clean_display_sire = re.sub(r'\s*\(\d{4}\)', '', sire_name).strip()
                 proven_cross_sires[clean_sire] = {
@@ -567,15 +641,7 @@ def suggest_matings(pedigree_db, all_profiles, mare_name, surface_pref="neither"
         clean_h = main.clean_horse_name(h_name)
         if clean_h in direct_progeny_clean_names:
             continue
-        h_damsire, h_sire, h_dam = "", "", ""
-        if clean_h in pedigree_db:
-            h_ped = pedigree_db[clean_h]
-            sire_node = h_ped.get("Sire", {})
-            h_sire = sire_node.get("Horse", "") if isinstance(sire_node, dict) else str(sire_node)
-            dam_node = h_ped.get("Dam", {})
-            if isinstance(dam_node, dict):
-                h_damsire = get_mare_sire_from_pedigree(dam_node)
-                h_dam = dam_node.get("Horse", "")
+        h_sire, h_dam, h_damsire = parents.get(clean_h, ("", "", ""))
         if h_damsire and main.clean_horse_name(h_damsire) in mare_sire_ancestry:
             clean_hsire = main.clean_horse_name(h_sire)
             base_points = status_weights.get(h["status"], 100)
@@ -616,15 +682,7 @@ def suggest_matings(pedigree_db, all_profiles, mare_name, surface_pref="neither"
     # Sires of graded winners whose damsire is in the mare's sire line. Computed
     # once instead of re-reading every winner's pedigree for each stallion.
     cross_hit_sires = set()
-    for h_name in horse_summaries:
-        clean_h = main.clean_horse_name(h_name)
-        if clean_h not in pedigree_db:
-            continue
-        hp = pedigree_db[clean_h]
-        s_node = hp.get("Sire", {})
-        h_sire = s_node.get("Horse", "") if isinstance(s_node, dict) else str(s_node)
-        d_node = hp.get("Dam", {})
-        h_damsire = get_mare_sire_from_pedigree(d_node) if isinstance(d_node, dict) else ""
+    for h_sire, _, h_damsire in parents.values():
         if h_damsire and main.clean_horse_name(h_damsire) in mare_sire_ancestry:
             cross_hit_sires.add(main.clean_horse_name(h_sire))
 
@@ -735,27 +793,23 @@ def build_hypo_report(pedigree_db, all_profiles, sire_name, dam_name, persist=Fa
 def top_crosses_payload(pedigree_db, stallion_name, limit=20):
     clean_target = main.clean_horse_name(stallion_name)
     horse_summaries = build_horse_summaries(load_stakes_data())
+    parents = winner_parents(pedigree_db, horse_summaries)
     crosses = {}
     status_weights = {"MG1W": 500, "G1W": 400, "MGSW": 300, "G2W": 250, "G3W": 200, "MSW": 150, "SW": 100}
     tier_order = ["MG1W", "G1W", "MGSW", "G2W", "G3W", "MSW", "SW"]
     for h_name, h in horse_summaries.items():
         clean_h = main.clean_horse_name(h_name)
-        if clean_h not in pedigree_db:
+        if clean_h not in parents:
             continue
-        h_ped = pedigree_db[clean_h]
-        sire_node = h_ped.get("Sire", {})
-        h_sire = sire_node.get("Horse", "") if isinstance(sire_node, dict) else str(sire_node)
+        h_sire, dam_name, h_damsire = parents[clean_h]
         if main.clean_horse_name(h_sire) != clean_target:
             continue
-        dam_node = h_ped.get("Dam", {})
-        h_damsire = get_mare_sire_from_pedigree(dam_node)
         if not h_damsire:
             continue
         clean_ds = re.sub(r"\s*\(\d{4}\)", "", h_damsire).strip().title()
         if clean_ds not in crosses:
             crosses[clean_ds] = {"score": 0, "winners": []}
         crosses[clean_ds]["score"] += status_weights.get(h["status"], 100)
-        dam_name = dam_node.get("Horse", "") if isinstance(dam_node, dict) else str(dam_node)
         crosses[clean_ds]["winners"].append({
             "name": h_name,
             "status": h["status"],
@@ -786,16 +840,14 @@ def broodmare_context(pedigree_db, mare_name):
             own = h
             break
     progeny = []
+    parents = winner_parents(pedigree_db, summaries)
     for h_name, h in summaries.items():
         clean_h = main.clean_horse_name(h_name)
-        if clean_h not in pedigree_db:
+        if clean_h not in parents:
             continue
-        dam_node = pedigree_db[clean_h].get("Dam", {})
-        dam_name = dam_node.get("Horse", "") if isinstance(dam_node, dict) else str(dam_node)
+        sire_name, dam_name, _ = parents[clean_h]
         if main.clean_horse_name(dam_name) != clean_mare:
             continue
-        sire_node = pedigree_db[clean_h].get("Sire", {})
-        sire_name = sire_node.get("Horse", "") if isinstance(sire_node, dict) else str(sire_node)
         progeny.append({
             "name": h_name,
             "status": h["status"],
