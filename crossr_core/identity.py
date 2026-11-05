@@ -119,10 +119,20 @@ _NA_PLACES = re.compile(
 )
 
 
+_ABROAD = re.compile(
+    r"(?:^|,)\s*(JPN|Japan|IRE|Ireland|GB|ENG|England|UK|FR|FRA|France|GER|Germany|ITY|Italy|AUS|Australia|NZ|"
+    r"New Zealand|ARG|Argentina|BRZ|Brazil|CHI|Chile|URU|Uruguay|PER|Peru|KOR|Korea|UAE|SAF|South Africa|"
+    r"TUR|Turkey|IND|India)\s*$", re.I)
+
+
 def stands_in_north_america(card: dict | None) -> bool:
     """True when the stud card's fee is in US/Canadian dollars, or (no fee
     currency) its farm location names a US state or Canadian province."""
     if not card:
+        return False
+    # sire-list lists some overseas stallions with a dollar conversion of the fee
+    # (American Pharoah: "$25,850", Shizunai Stallion Station, JPN): the farm wins.
+    if _ABROAD.search(str(card.get("Farm") or "")):
         return False
     currency = str(card.get("Stud Fee Currency") or "").upper()
     if currency:
