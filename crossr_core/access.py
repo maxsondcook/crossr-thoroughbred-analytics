@@ -12,12 +12,13 @@
 
 Settings (Railway api service):
     CROSSR_OWNER_EMAILS     comma-separated owner emails (always allowed; see the admin page)
-    CROSSR_SERVICE_TOKEN    secret for the site's own scheduled jobs
+    CROSSR_SERVICE_TOKEN    optional; by default the jobs' token is derived from the database password
     CROSSR_LOCK=0           turns the lock off (default: on whenever CROSSR_OWNER_EMAILS is set)
 """
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import os
 import re
@@ -66,8 +67,27 @@ def is_owner(email: str | None) -> bool:
     return bool(email) and email.strip().lower() in owner_emails()
 
 
+def service_token() -> str:
+    """The token the site's own jobs send. CROSSR_SERVICE_TOKEN if set; otherwise derived from the
+    database password, which the API and the jobs both already have (railway_env.sh), so no extra
+    secret has to be created, stored or pasted anywhere. Anyone holding the database password
+    already has full access, so this adds no new way in."""
+    explicit = os.environ.get("CROSSR_SERVICE_TOKEN", "").strip()
+    if explicit:
+        return explicit
+    from urllib.parse import unquote, urlparse
+
+    try:
+        password = unquote(urlparse(os.environ.get("DATABASE_URL", "")).password or "")
+    except ValueError:
+        password = ""
+    if not password:
+        return ""
+    return hmac.new(password.encode(), b"crossr-service-token-v1", hashlib.sha256).hexdigest()
+
+
 def service_token_ok(header_value: str | None) -> bool:
-    expected = os.environ.get("CROSSR_SERVICE_TOKEN", "")
+    expected = service_token()
     return bool(expected) and bool(header_value) and hmac.compare_digest(expected, header_value)
 
 

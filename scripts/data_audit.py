@@ -104,6 +104,12 @@ DB_CHECKS = [
 ]
 
 
+def _token():
+    from crossr_core.access import service_token
+
+    return service_token()
+
+
 def run_db(audit: Audit) -> None:
     from crossr_core import railway_db
 
@@ -125,8 +131,8 @@ def get(api: str, path: str, body=None, timeout: int = 120):
     url = api.rstrip("/") + path
     data = json.dumps(body).encode() if body is not None else None
     headers = {"Content-Type": "application/json", "User-Agent": "crossr-audit"}
-    if os.environ.get("CROSSR_SERVICE_TOKEN"):
-        headers["X-Crossr-Service-Token"] = os.environ["CROSSR_SERVICE_TOKEN"]  # the API is private
+    if _token():
+        headers["X-Crossr-Service-Token"] = _token()  # the API is private
     req = urllib.request.Request(url, data=data, headers=headers)
     for attempt in range(3):
         try:

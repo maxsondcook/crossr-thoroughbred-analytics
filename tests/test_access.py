@@ -73,3 +73,14 @@ def test_request_access_rejects_bad_email():
     status, err = access.request_access("nope")
     assert status is None and "valid email" in err
     assert access.request_access("owner@example.com") == ("approved", None)  # owner needs no request
+
+
+def test_service_token_derived_from_database_password(monkeypatch):
+    monkeypatch.delenv("CROSSR_SERVICE_TOKEN")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://postgres:pw%21x@internal.host:5432/railway")
+    internal = access.service_token()
+    monkeypatch.setenv("DATABASE_URL", "postgresql://postgres:pw!x@proxy.example.net:41234/railway")
+    assert access.service_token() == internal and len(internal) == 64  # same password, any host
+    assert access.service_token_ok(internal) and not access.service_token_ok("guess")
+    monkeypatch.setenv("DATABASE_URL", "")
+    assert access.service_token() == "" and not access.service_token_ok("")
