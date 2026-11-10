@@ -1,7 +1,9 @@
 """Private access: only people the owner has approved can use Crossr.
 
-* Visitors ask for access (``request_access``: name, email, reason). The owner approves
-  or denies each request on the owner-only admin page, or invites an email directly.
+* The app is hidden: without an approved session every page and API route answers 404.
+  The owner approves (invites) emails on the owner-only admin page and shares a private
+  sign-in address (CROSSR_ENTRY_PATH on the web service); ``request_access`` remains for
+  a signed-in flow but is not open to visitors.
 * Only an approved email (or an owner) can create an account or sign in; revoking an
   email locks its account out at the next request.
 * Every /api route needs a signed-in, approved account (``api_path_is_open`` lists the
@@ -25,14 +27,14 @@ import time
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 STATUSES = ("pending", "approved", "denied", "revoked")
 
-# API paths a locked-out visitor may call: health check, sign-in / sign-up, asking for access.
+# API paths a visitor without an approved session may call: the health check and sign-in / sign-up
+# (used from the owner's private sign-in address). Everything else answers 404 Not Found.
 OPEN_PATHS = {
     "/api/health",
     "/api/auth/login",
     "/api/auth/register",
     "/api/auth/logout",
     "/api/auth/me",
-    "/api/access/request",
 }
 
 SCHEMA = """
@@ -70,7 +72,8 @@ def service_token_ok(header_value: str | None) -> bool:
 
 
 def api_path_is_open(path: str) -> bool:
-    return path.rstrip("/") in OPEN_PATHS or not path.startswith("/api/")
+    """Only the sign-in endpoints and the health check; /docs and /openapi.json are hidden too."""
+    return path.rstrip("/") in OPEN_PATHS
 
 
 def clean_email(email: str | None) -> str | None:

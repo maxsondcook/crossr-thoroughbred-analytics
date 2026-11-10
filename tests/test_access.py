@@ -38,9 +38,8 @@ def test_service_token_must_match_exactly(monkeypatch):
 
 
 @pytest.mark.parametrize("path, open_", [
-    ("/api/health", True), ("/api/auth/login", True), ("/api/auth/register", True), ("/api/access/request", True),
-    ("/api/auth/me/", True), ("/api/stallions", False), ("/api/horses/Curlin", False),
-    ("/api/access/requests", False), ("/api/auth/preferences", False), ("/docs", True),
+    ("/api/health", True), ("/api/auth/login", True), ("/api/auth/register", True),     ("/api/auth/me/", True), ("/api/stallions", False), ("/api/horses/Curlin", False),
+    ("/api/access/requests", False), ("/api/auth/preferences", False), ("/docs", False), ("/openapi.json", False),
 ])
 def test_open_paths(path, open_):
     assert access.api_path_is_open(path) is open_

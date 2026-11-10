@@ -1,7 +1,6 @@
 "use client";
 
 import { Suspense, useState } from "react";
-import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import GreenHeader from "../../components/GreenHeader";
 import { registerAccount, signInAccount } from "../../lib/auth";
@@ -51,8 +50,7 @@ function SignIn() {
         <form className="auth-card" onSubmit={submit}>
           <h1>{mode === "create" ? "Create your Crossr account" : "Sign in to Crossr"}</h1>
           <p className="auth-copy">
-            Crossr is private. Sign in with an approved account, or{" "}
-            <Link href="/request-access">request access</Link>. You can create an account once your email is approved.
+            Sign in, or create your account with the email you were invited with.
           </p>
           <div className="auth-tabs">
             <button type="button" className={mode === "create" ? "active" : ""} onClick={() => setMode("create")}>
