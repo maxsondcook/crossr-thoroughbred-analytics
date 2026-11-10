@@ -17,6 +17,8 @@ os.environ.setdefault("CROSSR_COMPACT_PEDIGREES", "1")
 
 import main
 from crossr_core import timing
+from crossr_core import access as access_svc
+from starlette.concurrency import run_in_threadpool
 import hypomating_engine
 from crossr_core import horses as horse_svc
 from crossr_core import sales as sales_svc
@@ -51,6 +53,7 @@ RATE_LIMITS = {
     "/api/hypomating/report": (12, 60),
     "/api/auth/register": (8, 60),
     "/api/auth/login": (12, 60),
+    "/api/access/request": (5, 300),
 }
 
 BLOCKED_PATH_BITS = (
@@ -95,6 +98,14 @@ async def protect_and_rate_limit(request: Request, call_next):
                     return JSONResponse({"detail": "Too many requests. Please wait a moment."}, status_code=429)
                 bucket.append(now)
             break
+    # Private app: every API call needs an approved, signed-in account (or the jobs' service token).
+    if (access_svc.lock_enabled() and request.method != "OPTIONS" and not access_svc.api_path_is_open(path)
+            and not access_svc.service_token_ok(request.headers.get("x-crossr-service-token"))):
+        user = await run_in_threadpool(
+            access_svc.user_for_request, request.cookies.get(COOKIE_NAME), auth_svc.user_from_session)
+        if not user:
+            return JSONResponse({"detail": "Crossr is private. Sign in with an approved account.", "locked": True},
+                                status_code=401)
     timing.start()
     started = time.perf_counter()
     response = await call_next(request)
@@ -273,6 +284,8 @@ def auth_logout(response: Response, crossr_session: Optional[str] = Cookie(None)
 @app.get("/api/auth/me")
 def auth_me(crossr_session: Optional[str] = Cookie(None)):
     user = auth_svc.user_from_session(crossr_session)
+    if user and access_svc.lock_enabled() and not access_svc.is_allowed(user.get("email")):
+        user = None  # access withdrawn: treat as signed out
     if not user:
         return {"user": None, "preferences": None}
     return {"user": user, "preferences": auth_svc.get_preferences(user["id"])}
@@ -285,6 +298,48 @@ def auth_preferences(body: PreferencesBody, crossr_session: Optional[str] = Cook
         raise HTTPException(status_code=401, detail="Sign in required")
     prefs = auth_svc.save_preferences(user["id"], body.model_dump())
     return {"preferences": prefs}
+
+
+class AccessRequestBody(BaseModel):
+    email: str
+    name: Optional[str] = ""
+    reason: Optional[str] = ""
+
+
+class AccessDecisionBody(BaseModel):
+    email: str
+    status: str  # approved | denied | revoked | pending
+
+
+def _owner(crossr_session: Optional[str]):
+    user = auth_svc.user_from_session(crossr_session)
+    if not user or not access_svc.is_owner(user.get("email")):
+        raise HTTPException(status_code=403, detail="Only the owner can manage access.")
+    return user
+
+
+@app.post("/api/access/request")
+def access_request(body: AccessRequestBody):
+    """A visitor asks for access; the owner decides on the admin page."""
+    status, err = access_svc.request_access(body.email, body.name or "", body.reason or "")
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    return {"status": status}
+
+
+@app.get("/api/access/requests")
+def access_requests(crossr_session: Optional[str] = Cookie(None)):
+    _owner(crossr_session)
+    return {"requests": access_svc.list_requests(), "lock": access_svc.lock_enabled()}
+
+
+@app.post("/api/access/decide")
+def access_decide(body: AccessDecisionBody, crossr_session: Optional[str] = Cookie(None)):
+    owner = _owner(crossr_session)
+    ok, err = access_svc.decide(body.email, body.status, owner["email"])
+    if not ok:
+        raise HTTPException(status_code=400, detail=err)
+    return {"requests": access_svc.list_requests()}
 
 
 @app.get("/api/weekly/{kind}")

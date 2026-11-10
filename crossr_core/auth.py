@@ -91,10 +91,13 @@ def verify_password(password: str, stored: str) -> bool:
 
 
 def public_user(row):
+    from crossr_core import access
+
     return {
         "id": row["id"],
         "email": row["email"],
         "username": row["username"],
+        "is_owner": access.is_owner(row["email"]),
     }
 
 
@@ -115,6 +118,10 @@ def create_user(email, username, password, preferences=None):
     cleaned, err = validate_register(email, username, password)
     if err:
         return None, err
+    from crossr_core import access
+
+    if access.lock_enabled() and not access.is_allowed(cleaned["email"]):
+        return None, "This email hasn't been approved yet. Request access first, then create your account once it's approved."
     now = int(time.time())
     conn = connect()
     try:
@@ -156,6 +163,10 @@ def login(identifier, password, preferences=None):
         ).fetchone()
         if not row or not verify_password(password, row["password_hash"]):
             return None, "Email/username or password is incorrect."
+        from crossr_core import access
+
+        if access.lock_enabled() and not access.is_allowed(row["email"]):
+            return None, "Your access hasn't been approved, or has been withdrawn. Request access to ask again."
         now = int(time.time())
         token = _new_session(conn, row["id"], now)
         prefs = get_preferences(row["id"], conn)

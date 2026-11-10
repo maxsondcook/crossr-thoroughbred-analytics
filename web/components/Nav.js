@@ -116,6 +116,7 @@ export default function Nav() {
       </div>
       {user ? (
         <div className="nav-account">
+          {user.is_owner ? <Link href="/admin/access">ACCESS</Link> : null}
           <Link href="/barn">{user.username}</Link>
           <button className="ghost" onClick={() => signOutAccount()}>Sign out</button>
         </div>
