@@ -104,11 +104,12 @@ async def protect_and_rate_limit(request: Request, call_next):
         user = await run_in_threadpool(
             access_svc.user_for_request, request.cookies.get(COOKIE_NAME), auth_svc.user_from_session)
         if not user:
-            return JSONResponse({"detail": "Crossr is private. Sign in with an approved account.", "locked": True},
-                                status_code=401)
+            # hidden, not "forbidden": the same answer as a page that doesn't exist
+            return JSONResponse({"detail": "Not Found"}, status_code=404, headers={"X-Robots-Tag": "noindex, nofollow"})
     timing.start()
     started = time.perf_counter()
     response = await call_next(request)
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
     if path.startswith("/api/"):
         response.headers["Server-Timing"] = timing.header(timing.collected(), (time.perf_counter() - started) * 1000)
     return response
@@ -286,6 +287,8 @@ def auth_me(crossr_session: Optional[str] = Cookie(None)):
     user = auth_svc.user_from_session(crossr_session)
     if user and access_svc.lock_enabled() and not access_svc.is_allowed(user.get("email")):
         user = None  # access withdrawn: treat as signed out
+    if not user and access_svc.lock_enabled():
+        raise HTTPException(status_code=404, detail="Not Found")  # nothing to see without an approved session
     if not user:
         return {"user": None, "preferences": None}
     return {"user": user, "preferences": auth_svc.get_preferences(user["id"])}
