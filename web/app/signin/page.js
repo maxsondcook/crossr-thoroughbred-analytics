@@ -1,13 +1,23 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useState } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import GreenHeader from "../../components/GreenHeader";
 import { registerAccount, signInAccount } from "../../lib/auth";
 
 export default function SignInPage() {
-  const router = useRouter();
-  const [mode, setMode] = useState("create");
+  return (
+    <Suspense fallback={null}>
+      <SignIn />
+    </Suspense>
+  );
+}
+
+function SignIn() {
+  const params = useSearchParams();
+  const next = params.get("next") || "/";
+  const [mode, setMode] = useState("signin");
   const [email, setEmail] = useState("");
   const [username, setUsername] = useState("");
   const [identifier, setIdentifier] = useState("");
@@ -25,7 +35,8 @@ export default function SignInPage() {
       } else {
         await signInAccount({ identifier, password });
       }
-      router.push("/barn");
+      // a full load, so the private pages see the new session cookie
+      window.location.href = next.startsWith("/") ? next : "/";
     } catch (e) {
       setError(e.message || "Could not sign in.");
     } finally {
@@ -40,7 +51,8 @@ export default function SignInPage() {
         <form className="auth-card" onSubmit={submit}>
           <h1>{mode === "create" ? "Create your Crossr account" : "Sign in to Crossr"}</h1>
           <p className="auth-copy">
-            Save starred stallions, hypofoals, and barn preferences to your account.
+            Crossr is private. Sign in with an approved account, or{" "}
+            <Link href="/request-access">request access</Link>. You can create an account once your email is approved.
           </p>
           <div className="auth-tabs">
             <button type="button" className={mode === "create" ? "active" : ""} onClick={() => setMode("create")}>

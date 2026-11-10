@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import random
 import re
 import sys
@@ -123,7 +124,10 @@ def run_db(audit: Audit) -> None:
 def get(api: str, path: str, body=None, timeout: int = 120):
     url = api.rstrip("/") + path
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", "User-Agent": "crossr-audit"})
+    headers = {"Content-Type": "application/json", "User-Agent": "crossr-audit"}
+    if os.environ.get("CROSSR_SERVICE_TOKEN"):
+        headers["X-Crossr-Service-Token"] = os.environ["CROSSR_SERVICE_TOKEN"]  # the API is private
+    req = urllib.request.Request(url, data=data, headers=headers)
     for attempt in range(3):
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
