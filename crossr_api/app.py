@@ -18,6 +18,7 @@ os.environ.setdefault("CROSSR_COMPACT_PEDIGREES", "1")
 import main
 from crossr_core import timing
 from crossr_core import access as access_svc
+from crossr_core import guest_pass as guest_pass_svc
 from starlette.concurrency import run_in_threadpool
 import hypomating_engine
 from crossr_core import horses as horse_svc
@@ -54,6 +55,7 @@ RATE_LIMITS = {
     "/api/auth/register": (8, 60),
     "/api/auth/login": (12, 60),
     "/api/access/request": (5, 300),
+    "/api/access/guest/redeem": (10, 300),
 }
 
 BLOCKED_PATH_BITS = (
@@ -234,14 +236,14 @@ class UpcomingLotBody(BaseModel):
 COOKIE_NAME = "crossr_session"
 
 
-def _set_session(response: Response, token: str):
+def _set_session(response: Response, token: str, max_age: int = 30 * 86400):
     response.set_cookie(
         key=COOKIE_NAME,
         value=token,
         httponly=True,
         samesite="lax",
         secure=os.environ.get("CROSSR_SECURE_COOKIES") == "1",
-        max_age=30 * 86400,
+        max_age=max_age,
         path="/",
     )
 
@@ -343,6 +345,45 @@ def access_decide(body: AccessDecisionBody, crossr_session: Optional[str] = Cook
     if not ok:
         raise HTTPException(status_code=400, detail=err)
     return {"requests": access_svc.list_requests()}
+
+
+class GuestRedeemBody(BaseModel):
+    token: str
+
+
+class GuestPassBody(BaseModel):
+    label: Optional[str] = ""
+
+
+@app.post("/api/access/guest/redeem")
+def guest_redeem(body: GuestRedeemBody, response: Response):
+    """Open a one-time guest link: the first caller gets a 24-hour session, later callers get 410."""
+    result, err = guest_pass_svc.redeem(body.token)
+    if err:
+        raise HTTPException(status_code=410, detail=err)
+    _set_session(response, result["session_token"], max_age=result["max_age"])
+    return {"ok": True, "hours": result["max_age"] // 3600}
+
+
+@app.get("/api/access/guest-passes")
+def guest_passes(crossr_session: Optional[str] = Cookie(None)):
+    _owner(crossr_session)
+    return {"passes": guest_pass_svc.list_passes()}
+
+
+@app.post("/api/access/guest-passes")
+def guest_pass_create(body: GuestPassBody, crossr_session: Optional[str] = Cookie(None)):
+    owner = _owner(crossr_session)
+    made = guest_pass_svc.create(body.label or "", owner["email"])
+    return {"pass": made, "passes": guest_pass_svc.list_passes()}
+
+
+@app.post("/api/access/guest-passes/{pass_id}/revoke")
+def guest_pass_revoke(pass_id: int, crossr_session: Optional[str] = Cookie(None)):
+    _owner(crossr_session)
+    if not guest_pass_svc.revoke(pass_id):
+        raise HTTPException(status_code=404, detail="No such guest link.")
+    return {"passes": guest_pass_svc.list_passes()}
 
 
 @app.get("/api/weekly/{kind}")

@@ -36,6 +36,7 @@ OPEN_PATHS = {
     "/api/auth/register",
     "/api/auth/logout",
     "/api/auth/me",
+    "/api/access/guest/redeem",  # one-time guest links (crossr_core/guest_pass.py)
 }
 
 SCHEMA = """
