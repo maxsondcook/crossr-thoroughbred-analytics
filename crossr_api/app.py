@@ -56,6 +56,7 @@ RATE_LIMITS = {
     "/api/auth/login": (12, 60),
     "/api/access/request": (5, 300),
     "/api/access/guest/redeem": (10, 300),
+    "/api/auth/demo-login": (8, 300),
 }
 
 BLOCKED_PATH_BITS = (
@@ -101,17 +102,21 @@ async def protect_and_rate_limit(request: Request, call_next):
                 bucket.append(now)
             break
     # Private app: every API call needs an approved, signed-in account (or the jobs' service token).
-    if (access_svc.lock_enabled() and request.method != "OPTIONS" and not access_svc.api_path_is_open(path)
-            and not access_svc.service_token_ok(request.headers.get("x-crossr-service-token"))):
-        user = await run_in_threadpool(
+    request.state.crossr_service = access_svc.service_token_ok(request.headers.get("x-crossr-service-token"))
+    request.state.crossr_user = None
+    if request.method != "OPTIONS" and request.cookies.get(COOKIE_NAME):
+        request.state.crossr_user = await run_in_threadpool(
             access_svc.user_for_request, request.cookies.get(COOKIE_NAME), auth_svc.user_from_session)
-        if not user:
-            # hidden, not "forbidden": the same answer as a page that doesn't exist
-            return JSONResponse({"detail": "Not Found"}, status_code=404, headers={"X-Robots-Tag": "noindex, nofollow"})
+    if (access_svc.lock_enabled() and request.method != "OPTIONS" and not access_svc.api_path_is_open(path)
+            and not request.state.crossr_service and not request.state.crossr_user):
+        # hidden, not "forbidden": the same answer as a page that doesn't exist
+        return JSONResponse({"detail": "Not Found"}, status_code=404, headers={"X-Robots-Tag": "noindex, nofollow"})
     timing.start()
     started = time.perf_counter()
     response = await call_next(request)
     response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Vary"] = "Cookie"
     if path.startswith("/api/"):
         response.headers["Server-Timing"] = timing.header(timing.collected(), (time.perf_counter() - started) * 1000)
     return response
@@ -140,16 +145,22 @@ def startup():
     global _PROFILES
     _PROFILES = main.load_master_profiles()
     horse_svc.build_search_index(_PROFILES)
-    auth_svc.init_db()
-    try:
-        from crossr_core import projections as proj_svc
+    # No DATABASE_URL: the portfolio demonstration still serves the synthetic catalog.
+    # Do not open Postgres just to boot.
+    if os.environ.get("DATABASE_URL"):
+        try:
+            auth_svc.init_db()
+        except Exception:
+            pass
+        try:
+            from crossr_core import projections as proj_svc
 
-        proj_svc.warm_price_model()
-    except Exception:
-        pass
-    # Build the big per-table caches in the background: startup must stay fast for
-    # Railway's health check, and otherwise the first visitor waits 10-25s.
-    threading.Thread(target=_warm_caches, name="warm-caches", daemon=True).start()
+            proj_svc.warm_price_model()
+        except Exception:
+            pass
+        # Build the big per-table caches in the background: startup must stay fast for
+        # Railway's health check, and otherwise the first visitor waits 10-25s.
+        threading.Thread(target=_warm_caches, name="warm-caches", daemon=True).start()
 
 
 def _warm_stallion_ancestors():
@@ -252,6 +263,25 @@ def _clear_session(response: Response):
     response.delete_cookie(COOKIE_NAME, path="/")
 
 
+def _historical(request: Request) -> bool:
+    """Historical Postgres only for the owner or an internal job.
+
+    With no owner configured (local development) the existing routes stay as they
+    are. Once CROSSR_OWNER_EMAILS is set, every other caller — including an
+    approved reviewer — is served crossr_core.demo_catalog and cannot fall through.
+    """
+    if getattr(request.state, "crossr_service", False):
+        return True
+    if not access_svc.owner_emails():
+        return True
+    user = getattr(request.state, "crossr_user", None) or {}
+    return bool(user) and access_svc.is_owner(user.get("email"))
+
+
+def _demo_miss():
+    raise HTTPException(status_code=404, detail="Not found in the portfolio catalog")
+
+
 @app.get("/api/health")
 def health():
     from crossr_core import sample_db
@@ -264,7 +294,7 @@ def auth_register(body: RegisterBody, response: Response):
     result, err = auth_svc.create_user(body.email, body.username, body.password, body.preferences)
     if err:
         raise HTTPException(status_code=400, detail=err)
-    _set_session(response, result["token"])
+    _set_session(response, result["token"], max_age=result.get("max_age") or 30 * 86400)
     return {"user": result["user"], "preferences": result["preferences"]}
 
 
@@ -273,8 +303,26 @@ def auth_login(body: LoginBody, response: Response):
     result, err = auth_svc.login(body.identifier, body.password, body.preferences)
     if err:
         raise HTTPException(status_code=401, detail=err)
-    _set_session(response, result["token"])
+    _set_session(response, result["token"], max_age=result.get("max_age") or 30 * 86400)
     return {"user": result["user"], "preferences": result["preferences"]}
+
+
+class DemoLoginBody(BaseModel):
+    password: str = ""
+
+
+@app.post("/api/auth/demo-login")
+def demo_login(body: DemoLoginBody, response: Response):
+    """Local portfolio sign-in. Absent unless CROSSR_PORTFOLIO_DEMO=1."""
+    from crossr_core import demo_session
+
+    if not demo_session.portfolio_mode():
+        raise HTTPException(status_code=404, detail="Not Found")
+    result, err = demo_session.issue(body.password)
+    if err == "not-enabled" or result is None:
+        raise HTTPException(status_code=401, detail=err or "The portfolio demonstration is not available.")
+    _set_session(response, result["token"], max_age=result["max_age"])
+    return {"user": result["user"], "preferences": result["preferences"], "hours": 24}
 
 
 @app.post("/api/auth/logout")
@@ -287,13 +335,21 @@ def auth_logout(response: Response, crossr_session: Optional[str] = Cookie(None)
 @app.get("/api/auth/me")
 def auth_me(crossr_session: Optional[str] = Cookie(None)):
     user = auth_svc.user_from_session(crossr_session)
+    if user and user.get("portfolio_demo"):
+        return {"user": user, "preferences": auth_svc.empty_prefs()}
     if user and access_svc.lock_enabled() and not access_svc.is_allowed(user.get("email")):
         user = None  # access withdrawn: treat as signed out
     if not user and access_svc.lock_enabled():
         raise HTTPException(status_code=404, detail="Not Found")  # nothing to see without an approved session
     if not user:
         return {"user": None, "preferences": None}
-    return {"user": user, "preferences": auth_svc.get_preferences(user["id"])}
+    if user.get("portfolio_demo") or not os.environ.get("DATABASE_URL"):
+        return {"user": user, "preferences": auth_svc.empty_prefs()}
+    try:
+        preferences = auth_svc.get_preferences(user["id"])
+    except Exception:
+        preferences = auth_svc.empty_prefs()
+    return {"user": user, "preferences": preferences}
 
 
 @app.post("/api/auth/preferences")
@@ -387,8 +443,12 @@ def guest_pass_revoke(pass_id: int, crossr_session: Optional[str] = Cookie(None)
 
 
 @app.get("/api/weekly/{kind}")
-def weekly_report(kind: str, week: Optional[str] = None):
+def weekly_report(kind: str, request: Request, week: Optional[str] = None):
     """Stored weekly entries / results list (built by the Monday job); latest week by default."""
+    if not _historical(request):
+        from crossr_core import demo_catalog
+
+        return demo_catalog.weekly(kind)
     if kind not in ("entries", "results"):
         raise HTTPException(status_code=404, detail="Unknown report")
     if week:
@@ -412,7 +472,11 @@ def weekly_report(kind: str, week: Optional[str] = None):
 
 
 @app.get("/api/search")
-def search(q: str = Query("", min_length=1), limit: int = Query(15, ge=1, le=40)):
+def search(request: Request, q: str = Query("", min_length=1), limit: int = Query(15, ge=1, le=40)):
+    if not _historical(request):
+        from crossr_core import demo_catalog
+
+        return demo_catalog.search(q, limit=limit)
     return {"results": horse_svc.search_horses(q, limit=limit, profiles=profiles())}
 
 
@@ -426,8 +490,16 @@ def stallions(
     stud_year_min: Optional[int] = None,
     stud_year_max: Optional[int] = None,
     crop: str = "",
+    request: Request = None,
 ):
     """Cheap list: 2026 mares-bred roster. Pedigree is loaded only on horse profile select."""
+    if request is not None and not _historical(request):
+        from crossr_core import demo_catalog
+
+        return demo_catalog.stallions(
+            q=q, sort=sort, farm=farm, min_fee=min_fee, max_fee=max_fee,
+            stud_year_min=stud_year_min, stud_year_max=stud_year_max, crop=crop,
+        )
     started = time.perf_counter()
     book = profiles()
     rows = horse_svc.list_stallions(
@@ -451,12 +523,20 @@ def stallions(
 
 
 @app.get("/api/stallions/farms")
-def stallion_farms():
+def stallion_farms(request: Request):
+    if not _historical(request):
+        from crossr_core import demo_catalog
+
+        return demo_catalog.farms()
     return {"farms": horse_svc.list_farms(profiles())}
 
 
 @app.get("/api/stallions/regions")
-def stallion_regions():
+def stallion_regions(request: Request):
+    if not _historical(request):
+        from crossr_core import demo_catalog
+
+        return demo_catalog.regions()
     return {"regions": horse_svc.list_regions(profiles())}
 
 
@@ -468,7 +548,15 @@ def pedigree_similarity(
     a_dam: str = "",
     b_sire: str = "",
     b_dam: str = "",
+    request: Request = None,
 ):
+    if request is not None and not _historical(request):
+        from crossr_core import demo_catalog
+
+        result = demo_catalog.similarity(a or a_sire, b or b_sire)
+        if not result:
+            raise HTTPException(status_code=404, detail="Could not compare pedigrees")
+        return result
     result = horse_svc.pedigree_similarity(
         a=a or None,
         b=b or None,
@@ -484,7 +572,14 @@ def pedigree_similarity(
 
 
 @app.get("/api/horses/{name}")
-def horse_profile(name: str):
+def horse_profile(name: str, request: Request):
+    if not _historical(request):
+        from crossr_core import demo_catalog
+
+        payload = demo_catalog.profile(name)
+        if not payload:
+            raise HTTPException(status_code=404, detail="Horse not found")
+        return payload
     payload = horse_svc.get_horse_profile(name, profiles=profiles())
     if not payload:
         raise HTTPException(status_code=404, detail="Horse not found")
@@ -492,11 +587,15 @@ def horse_profile(name: str):
 
 
 @app.get("/api/horses/{name}/breeding")
-def horse_breeding(name: str, limit: int = Query(10, ge=1, le=25)):
+def horse_breeding(name: str, request: Request, limit: int = Query(10, ge=1, le=25)):
     """Suggested stallions (fillies/mares) or similar active stallions (colts/horses).
 
     Loaded separately from the profile so the page renders first.
     """
+    if not _historical(request):
+        from crossr_core import demo_catalog
+
+        return demo_catalog.breeding(name, limit=limit)
     return horse_svc.breeding_panel(name, profiles=profiles(), limit=limit)
 
 
@@ -524,7 +623,20 @@ def _add_cross_similarity(result):
 
 
 @app.post("/api/hypomating/suggest")
-def hypomating_suggest(body: SuggestBody):
+def hypomating_suggest(body: SuggestBody, request: Request):
+    if not _historical(request):
+        from crossr_core import demo_catalog
+
+        result = demo_catalog.suggest(
+            body.mare, surface=body.surface, min_fee=body.min_fee, max_fee=body.max_fee, region=body.region,
+        )
+        if result.get("error") == "ambiguous_year":
+            raise HTTPException(status_code=409, detail={
+                "error": "ambiguous_year", "name": result.get("mare"), "years": result.get("years") or [],
+            })
+        if result.get("error") == "not_found":
+            raise HTTPException(status_code=404, detail="That broodmare is not in the portfolio catalog.")
+        return result
     result = hypomating_engine.suggest_matings(
         main.PEDIGREE_DATABASE,
         horse_svc.profiles_in_region(profiles(), body.region),
@@ -561,19 +673,38 @@ def hypomating_suggest(body: SuggestBody):
 
 
 @app.get("/api/hypomating/lineage/{stallion}")
-def hypomating_lineage(stallion: str, max_fee: Optional[int] = None, region: str = ""):
+def hypomating_lineage(stallion: str, request: Request, max_fee: Optional[int] = None, region: str = ""):
+    if not _historical(request):
+        from crossr_core import demo_catalog
+
+        return demo_catalog.lineage(stallion, max_fee=max_fee)
     return hypomating_engine.lineage_options_payload(
         stallion, horse_svc.profiles_in_region(profiles(), region), budget_filter=max_fee
     )
 
 
 @app.get("/api/hypomating/crosses/{stallion}")
-def hypomating_crosses(stallion: str, limit: int = Query(20, ge=1, le=40)):
+def hypomating_crosses(stallion: str, request: Request, limit: int = Query(20, ge=1, le=40)):
+    if not _historical(request):
+        from crossr_core import demo_catalog
+
+        return demo_catalog.crosses(stallion, limit=limit)
     return hypomating_engine.top_crosses_payload(main.PEDIGREE_DATABASE, stallion, limit=limit)
 
 
 @app.post("/api/hypomating/report")
-def hypomating_report(body: ReportBody):
+def hypomating_report(body: ReportBody, request: Request):
+    if not _historical(request):
+        from crossr_core import demo_catalog
+
+        result = demo_catalog.report(body.sire, body.dam)
+        if result.get("error") == "ambiguous_year":
+            raise HTTPException(status_code=409, detail={
+                "error": "ambiguous_year", "name": result.get("mare"), "years": result.get("years") or [],
+            })
+        if result.get("error") == "not_found":
+            raise HTTPException(status_code=404, detail="Broodmare not found")
+        return result
     result = hypomating_engine.build_hypo_report(
         main.PEDIGREE_DATABASE,
         profiles(),
@@ -596,23 +727,36 @@ def hypomating_report(body: ReportBody):
 
 
 @app.get("/api/sales/years")
-def sales_years():
+def sales_years(request: Request):
+    if not _historical(request):
+        from crossr_core import demo_catalog
+
+        return demo_catalog.sales_years()
     return {"years": sales_svc.list_years()}
 
 
 @app.get("/api/sales/catalogs")
-def sales_catalogs(year: Optional[int] = None):
+def sales_catalogs(request: Request, year: Optional[int] = None):
+    if not _historical(request):
+        from crossr_core import demo_catalog
+
+        return demo_catalog.sales_catalogs(year=year)
     return {"catalogs": sales_svc.list_catalogs(year=year)}
 
 
 @app.get("/api/sales/lots")
 def sales_lots(
     catalog_id: int,
+    request: Request,
     sort: str = "hip",
     sex: Optional[str] = None,
     limit: int = Query(80, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ):
+    if not _historical(request):
+        from crossr_core import demo_catalog
+
+        return demo_catalog.catalog_lots(catalog_id, limit=limit, offset=offset)
     return sales_svc.catalog_lots(catalog_id, sort=sort, sex=sex, limit=limit, offset=offset)
 
 
@@ -755,7 +899,14 @@ def _workspace(lot, book, catalog_title="", catalog=None, catalog_default_kind=N
 
 
 @app.get("/api/sales/catalogs/{catalog_id}/nav")
-def sales_catalog_nav(catalog_id: int):
+def sales_catalog_nav(catalog_id: int, request: Request):
+    if not _historical(request):
+        from crossr_core import demo_catalog
+
+        payload = demo_catalog.catalog_nav(catalog_id)
+        if not payload:
+            raise HTTPException(status_code=404, detail="Catalog not found")
+        return payload
     payload = sales_svc.catalog_nav(catalog_id)
     if not payload:
         raise HTTPException(status_code=404, detail="Catalog not found")
@@ -774,7 +925,14 @@ def sales_catalog_nav(catalog_id: int):
 
 
 @app.get("/api/sales/lots/{lot_id}")
-def sales_lot_detail(lot_id: int):
+def sales_lot_detail(lot_id: int, request: Request):
+    if not _historical(request):
+        from crossr_core import demo_catalog
+
+        payload = demo_catalog.lot_detail(lot_id)
+        if not payload:
+            raise HTTPException(status_code=404, detail="Lot not found")
+        return payload
     payload = sales_svc.get_lot(lot_id)
     if not payload:
         raise HTTPException(status_code=404, detail="Lot not found")
@@ -786,7 +944,11 @@ def sales_lot_detail(lot_id: int):
 
 
 @app.get("/api/sales/upcoming")
-def sales_upcoming():
+def sales_upcoming(request: Request):
+    if not _historical(request):
+        from crossr_core import demo_catalog
+
+        return demo_catalog.upcoming()
     catalogs = [
         row for row in upcoming_svc.list_catalogs()
         if row.get("source") == "upcoming" or not str(row.get("id") or "").lower().startswith("analyzed_")
@@ -806,7 +968,15 @@ def sales_upcoming_lots(
     starred: Optional[bool] = None,
     exclude_hips: Optional[str] = None,
     only_hips: Optional[str] = None,
+    request: Request = None,
 ):
+    if request is not None and not _historical(request):
+        from crossr_core import demo_catalog
+
+        lots = demo_catalog.upcoming_lots(catalog_id)
+        if lots is None:
+            raise HTTPException(status_code=404, detail="Catalog not found")
+        return {"lots": lots, "total": len(lots)}
     lots = upcoming_svc.list_lots(catalog_id)
     if lots is None:
         raise HTTPException(status_code=404, detail="Catalog not found")
@@ -833,8 +1003,15 @@ def sales_upcoming_lots(
 
 
 @app.get("/api/sales/upcoming/{catalog_id}/lots/{hip}")
-def sales_upcoming_lot(catalog_id: str, hip: str):
+def sales_upcoming_lot(catalog_id: str, hip: str, request: Request):
     """Precomputed hip page (crossr_core/hip_cache.py); computed live and stored when missing."""
+    if not _historical(request):
+        from crossr_core import demo_catalog
+
+        payload = demo_catalog.upcoming_lot(catalog_id, hip)
+        if payload is None:
+            raise HTTPException(status_code=404, detail="Hip not found")
+        return payload
     from crossr_core import hip_cache
 
     # "50" finds hip "0050" (and the reverse): cache and compute under the catalog's own spelling.
@@ -868,7 +1045,14 @@ def _compute_upcoming_lot(catalog_id: str, hip: str):
 
 
 @app.post("/api/sales/upcoming/{catalog_id}/lots/{hip}")
-def sales_upcoming_update(catalog_id: str, hip: str, body: UpcomingLotBody):
+def sales_upcoming_update(catalog_id: str, hip: str, body: UpcomingLotBody, request: Request):
+    if not _historical(request):
+        from crossr_core import demo_catalog
+
+        lot = demo_catalog.update_lot(catalog_id, hip, starred=body.starred, notes=body.notes)
+        if not lot:
+            raise HTTPException(status_code=404, detail="Hip not found")
+        return {"lot": lot}
     lot = upcoming_svc.update_lot(catalog_id, hip, starred=body.starred, notes=body.notes)
     if not lot:
         raise HTTPException(status_code=404, detail="Hip not found")
@@ -876,8 +1060,12 @@ def sales_upcoming_update(catalog_id: str, hip: str, body: UpcomingLotBody):
 
 
 @app.get("/api/sales/sire/{name}/summary")
-def sales_sire_summary(name: str, catalog_id: Optional[int] = None):
+def sales_sire_summary(name: str, request: Request, catalog_id: Optional[int] = None):
     """Stallion sales panel: period averages, annual averages, his sales, and one sale's horses."""
+    if not _historical(request):
+        from crossr_core import demo_catalog
+
+        return demo_catalog.sire_summary(name)
     card = next((v for k, v in profiles().items() if main.clean_horse_name(k) == main.clean_horse_name(name)), None)
     entered = None
     if card:
@@ -895,7 +1083,12 @@ def sales_sire(
     sex: Optional[str] = None,
     limit: int = Query(80, ge=1, le=200),
     offset: int = Query(0, ge=0),
+    request: Request = None,
 ):
+    if request is not None and not _historical(request):
+        from crossr_core import demo_catalog
+
+        return demo_catalog.sire_lots(name, limit=limit, offset=offset)
     return sales_svc.sire_lots(name, sort=sort, sex=sex, limit=limit, offset=offset)
 
 
@@ -908,7 +1101,12 @@ def sales_horse(
     sort: str = "year_desc",
     limit: int = Query(80, ge=1, le=200),
     offset: int = Query(0, ge=0),
+    request: Request = None,
 ):
+    if request is not None and not _historical(request):
+        from crossr_core import demo_catalog
+
+        return demo_catalog.horse_lots(name=name, limit=limit, offset=offset)
     if name and (not sire or not dam):
         profile = horse_svc.get_horse_profile(name, profiles=profiles())
         if profile and profile.get("pedigree"):

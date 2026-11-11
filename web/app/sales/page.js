@@ -1219,6 +1219,9 @@ function SalesPage() {
                           ) : null}
                         </span>
                         <b className="money">{ready ? projectedPriceLabel(detail) : "…"}</b>
+                        {ready && detail?.expected_market?.sales_model?.illustrative ? (
+                          <p className="sub">Illustrative interval. This center was not fit on a historical sale.</p>
+                        ) : null}
                       </div>
                     ) : null}
                     {ready && Number.isFinite(Number(detail?.market_prediction?.boom_pct)) && detail?.market_prediction?.boom_pct != null ? (
