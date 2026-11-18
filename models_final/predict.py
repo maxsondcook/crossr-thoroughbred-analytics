@@ -1,0 +1,91 @@
+"""Use the saved models on a new horse. Run train_price.py and train_ebv.py first.
+
+    ../.venv/bin/python predict.py        # prints three worked examples
+
+All inputs are things known before the sale or mating; blanks (None) are allowed where the
+model was trained with missing values.
+"""
+from __future__ import annotations
+
+import math
+
+import joblib
+import numpy as np
+import pandas as pd
+
+import features as F
+
+_cache: dict = {}
+
+
+def _load(name: str):
+    if name not in _cache:
+        _cache[name] = joblib.load(F.ART / f"{name}.joblib")
+    return _cache[name]
+
+
+def sale_price(*, sire_fee=None, filly=False, sale_avg_last_year, dam_prev=None, dam_prev_n=0,
+               damsire_prev=None, damsire_prev_n=0, sire_prev=None, sire_prev_n=0,
+               sire_graded_winners=0) -> dict:
+    """Expected hammer price of a yearling, with an 80% range.
+
+    sale_avg_last_year: the sale's geometric-mean yearling price last year ($).
+    *_prev: how that relative's earlier yearlings sold vs their sale, on the log scale
+            (0 = average, +0.69 = twice the sale average); None when there were none.
+    """
+    art = _load("price_model")
+    row = pd.DataFrame([{
+        "log_fee": math.log(sire_fee) if sire_fee else np.nan, "fee_known": int(bool(sire_fee)),
+        "filly": int(filly), "sale_level": math.log(sale_avg_last_year),
+        "dam_prev": dam_prev, "dam_prev_n": dam_prev_n, "damsire_prev": damsire_prev,
+        "damsire_prev_n": damsire_prev_n, "sire_prev": sire_prev, "sire_prev_n": sire_prev_n,
+        "sire_log_gsw": math.log1p(sire_graded_winners)}])[art["features"]].astype(float)
+    m = art["models"]
+    mid = float(m["mid"].predict(row)[0])
+    lo = float(m["p10"].predict(row)[0]) - art["widen"]
+    hi = float(m["p90"].predict(row)[0]) + art["widen"]
+    return {"price": math.exp(mid), "low_80": math.exp(min(lo, mid)), "high_80": math.exp(max(hi, mid))}
+
+
+def stallion_aei(*, first_crops_avg_price, first_crops_n, earnings=None, graded_winner=False,
+                 sire_aei=None, foaling_year) -> float:
+    """Expected lifetime AEI (1.00 = average runner) of a sire whose first two crops have sold."""
+    art = _load("stallion_ebv")
+    row = pd.DataFrame([{
+        "first_crops_log_price": math.log(first_crops_avg_price), "first_crops_n": first_crops_n,
+        "log_earnings": math.log1p(earnings) if earnings is not None else 0.0, "record_known": int(earnings is not None),
+        "graded_winner": int(graded_winner), "log_sire_aei": math.log(sire_aei) if sire_aei else 0.0,
+        "sire_aei_known": int(bool(sire_aei)), "year_c": foaling_year - 2000}])[art["features"]]
+    return float(math.exp(art["model"].predict(row)[0]))
+
+
+def mare_value(*, stud_fee, earlier_foals_price_over_fee, earlier_foals_n, earnings=None,
+               graded_winner=False, sire_aei=None) -> dict:
+    """Her breeding value for one mating: the foal's typical price as a multiple of the fee, and in $.
+
+    earlier_foals_price_over_fee: geometric mean of (price / fee) for her yearlings sold so far.
+    """
+    art = _load("mare_ebv")
+    row = pd.DataFrame([{
+        "prev_mean": math.log(earlier_foals_price_over_fee), "log_prev_n": math.log(earlier_foals_n),
+        "log_fee": math.log(stud_fee), "log_earnings": math.log1p(earnings) if earnings is not None else 0.0,
+        "record_known": int(earnings is not None), "graded_winner": int(graded_winner),
+        "log_sire_aei": math.log(sire_aei) if sire_aei else 0.0, "sire_aei_known": int(bool(sire_aei))}])[art["features"]]
+    mult = math.exp(float(art["model"].predict(row)[0]))
+    return {"price_over_fee": mult, "typical_foal_price": stud_fee * mult}
+
+
+if __name__ == "__main__":
+    p = sale_price(sire_fee=50_000, sale_avg_last_year=100_000, dam_prev=0.3, dam_prev_n=2,
+                   sire_prev=0.2, sire_prev_n=120, sire_graded_winners=8)
+    print("Colt by a $50k sire (8 graded winners, earlier yearlings 22% above their sales), dam's foals 35% above, "
+          f"at a sale that averaged $100k: ${p['price']:,.0f} (80% range ${p['low_80']:,.0f} to ${p['high_80']:,.0f})")
+    q = sale_price(sire_fee=None, sale_avg_last_year=30_000, filly=True)
+    print(f"Filly by a sire with no fee on file, first foal of her dam, at a $30k sale: ${q['price']:,.0f} "
+          f"(80% range ${q['low_80']:,.0f} to ${q['high_80']:,.0f})")
+    a = stallion_aei(first_crops_avg_price=120_000, first_crops_n=90, earnings=1_500_000, graded_winner=True,
+                     sire_aei=2.0, foaling_year=2018)
+    print(f"Young sire (first crops averaged $120k, earned $1.5M, graded winner, sire's AEI 2.0): AEI {a:.2f}")
+    v = mare_value(stud_fee=40_000, earlier_foals_price_over_fee=3.0, earlier_foals_n=2)
+    print(f"Mare whose 2 yearlings sold for 3x the fee, bred to a $40k sire: foal typically {v['price_over_fee']:.2f}x "
+          f"the fee = ${v['typical_foal_price']:,.0f}")
