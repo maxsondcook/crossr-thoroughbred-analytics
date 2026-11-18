@@ -125,3 +125,25 @@ def market_growth(*, earlier_sales_change=None, last_year_market_change=0.0, cat
                          "last_market": last_year_market_change, "catalog_fee": catalog_fee_change,
                          "catalog_size": catalog_size_change}])
     return float(MG.predict(art["growth_beta"], row)[0])
+
+
+def sale_price_v3(lot: dict) -> dict:
+    """v3 model (v3_price.py, LightGBM): any age 0-2, with hip position, consignor, earlier sale,
+    black-type class (IFHA), dam age, sire's crop and state bred. Build `lot` with
+    v3_price.add_v3_inputs(stepup_price.add_family_effects(stepup_price.auction_table()))."""
+    import v3_price as V
+
+    art = _load("price_v3")
+    d = pd.DataFrame([lot])
+    for col, cats in art["categories"].items():  # unseen consignors/states/sales fall back to OTHER
+        v = d[col].astype(str).where(d[col].astype(str).isin(cats), "OTHER")
+        d[col] = pd.Categorical(v, categories=cats)
+    d["sale_rna_rate_last"] = d["sale_rna_rate_last"].fillna(0.11)
+    x = d[art["features"]]
+    gb = float(art["gb"].predict(x)[0]) + art["gb_shift"]
+    lin = float((V.linear_frame(d) @ art["tobit_beta"])[0]) + art["tobit_shift"]
+    mid = art["weight"] * gb + (1 - art["weight"]) * lin
+    t = int(np.digitize(d["sale_level"].iloc[0], art["tier_cuts"]))  # cheap / middle / dear sale
+    lo = float(art["q10"].predict(x)[0]) - art["widen_low_by_tier"][t]
+    hi = float(art["q90"].predict(x)[0]) + art["widen_high_by_tier"][t]
+    return {"price": math.exp(mid), "low_80": math.exp(min(lo, mid)), "high_80": math.exp(max(hi, mid))}
