@@ -89,3 +89,39 @@ if __name__ == "__main__":
     v = mare_value(stud_fee=40_000, earlier_foals_price_over_fee=3.0, earlier_foals_n=2)
     print(f"Mare whose 2 yearlings sold for 3x the fee, bred to a $40k sire: foal typically {v['price_over_fee']:.2f}x "
           f"the fee = ${v['typical_foal_price']:,.0f}")
+
+
+def sale_price_stepup(lot: dict) -> dict:
+    """Step-up model (stepup_price.py): any age 0-2, with family effects. `lot` holds the
+    columns in stepup_price.GB_X and LIN_X (build them with stepup_price.add_family_effects)."""
+    import stepup_price as S
+
+    art = _load("price_stepup")
+    d = pd.DataFrame([lot])
+    gb =float(art["gb"].predict(d[art["gb_features"]])[0]) + art["gb_shift"]
+    d["sale_rna_rate_last"] = d["sale_rna_rate_last"].fillna(0.11)  # typical share of unsold lots
+    lin = float((S.linear_frame(d) @ art["tobit_beta"])[0]) + art["tobit_shift"]
+    mid = art["weight"] * gb + (1 - art["weight"]) * lin
+    lo = float(art["q10"].predict(d[art["gb_features"]])[0]) - art["widen"]
+    hi = float(art["q90"].predict(d[art["gb_features"]])[0]) + art["widen"]
+    return {"price": math.exp(mid), "low_80": math.exp(min(lo, mid)), "high_80": math.exp(max(hi, mid))}
+
+
+def market_growth(*, earlier_sales_change=None, last_year_market_change=0.0, catalog_fee_change=0.0,
+                  catalog_size_change=0.0) -> float:
+    """Forecast change in a sale's average log price vs last year (market_growth.py).
+
+    earlier_sales_change: how much this year's earlier sales moved vs their last year (log);
+                          None when none have been held yet.
+    last_year_market_change: the whole market's move last year (log).
+    catalog_fee_change: change in the catalog's average log sire fee vs last year.
+    catalog_size_change: log(lots catalogued this year / last year).
+    Pass the result as lot["growth_fc"] to sale_price_stepup.
+    """
+    import market_growth as MG
+
+    art = _load("price_stepup")
+    row = pd.DataFrame([{"so_far": earlier_sales_change or 0.0, "has_so_far": int(earlier_sales_change is not None),
+                         "last_market": last_year_market_change, "catalog_fee": catalog_fee_change,
+                         "catalog_size": catalog_size_change}])
+    return float(MG.predict(art["growth_beta"], row)[0])
