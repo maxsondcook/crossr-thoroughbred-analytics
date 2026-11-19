@@ -149,18 +149,36 @@ def sale_price_v3(lot: dict) -> dict:
     return {"price": math.exp(mid), "low_80": math.exp(min(lo, mid)), "high_80": math.exp(max(hi, mid))}
 
 
-def sale_price_rolling(lot: dict) -> dict:
-    """Yearly-retrained model (rolling_price.py): v3's inputs, LightGBM weighted toward recent
-    years, plus a bias shift from the last three years' out-of-time misses. Build `lot` as for
-    sale_price_v3. Retrain after each year's last sale."""
-    art = _load("price_rolling")
+def sale_price_rolling(lot: dict, *, earlier_sessions_miss: float | None = None, earlier_sessions_n: int = 0,
+                       with_obs: bool = True) -> dict:
+    """Yearly-retrained model (rolling_price.py): v3's inputs plus session, LightGBM weighted
+    toward recent years, a bias shift from the last three years' out-of-time misses, and an
+    optional within-sale update. Build `lot` as for sale_price_v3, plus session / session_pct /
+    session_known (sessions.add_sessions). Retrain after each year's last sale.
+
+    earlier_sessions_miss: average (log price - this model's prediction) over the lots already
+                           sold in this sale's earlier sessions; earlier_sessions_n: how many.
+    """
+    art = _load("price_rolling_obs" if with_obs and (F.ART / "price_rolling_obs.joblib").exists() else "price_rolling")
+    adj = 0.0
+    if earlier_sessions_miss is not None and art.get("within_sale_k") is not None:
+        adj = earlier_sessions_miss * earlier_sessions_n / (earlier_sessions_n + art["within_sale_k"])
     d = pd.DataFrame([lot])
     for col, cats in art["categories"].items():
         v = d[col].astype(str).where(d[col].astype(str).isin(cats), "OTHER")
         d[col] = pd.Categorical(v, categories=cats)
     x = d[art["features"]]
-    mid = float(art["gb"].predict(x)[0]) + art["shift"]
+    mid = float(art["gb"].predict(x)[0]) + art["shift"] + adj
     t = int(np.digitize(d["sale_level"].iloc[0], art["tier_cuts"]))
-    lo = float(art["q10"].predict(x)[0]) - art["widen_low_by_tier"][t]
-    hi = float(art["q90"].predict(x)[0]) + art["widen_high_by_tier"][t]
+    lo = float(art["q10"].predict(x)[0]) + adj - art["widen_low_by_tier"][t]
+    hi = float(art["q90"].predict(x)[0]) + adj + art["widen_high_by_tier"][t]
     return {"price": math.exp(mid), "low_80": math.exp(min(lo, mid)), "high_80": math.exp(max(hi, mid))}
+
+
+def sale_price_2yo_breeze(lot: dict) -> dict:
+    """OBS 2-year-old with a breeze time (obs_2yo.py). Build `lot` with
+    obs_2yo.add_inputs(obs_2yo.obs_lots(), frame); use sale_price_rolling for untimed horses."""
+    art = _load("obs_2yo")
+    d = pd.DataFrame([lot])
+    d["sale_cat"] = pd.Categorical(d["sale"].astype(str), categories=art["sale_categories"])
+    return {"price": math.exp(float(art["gb"].predict(d[art["features"]])[0]))}

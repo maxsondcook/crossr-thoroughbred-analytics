@@ -102,7 +102,8 @@ STATES = {"KY": "KENTUCKY", "NY": "NEW YORK", "FL": "FLORIDA", "MD": "MARYLAND",
 def add_v3_inputs(s: pd.DataFrame) -> pd.DataFrame:
     s = s.copy()
     # 1. hip position within its catalog
-    s["hip_pct"] = s.groupby("source_file")["hip"].rank(pct=True)
+    # hip is stored as text: rank it as a number (as text, "1000" sorts before "2")
+    s["hip_pct"] = pd.to_numeric(s["hip"], errors="coerce").groupby(s["source_file"]).rank(pct=True)
     big_sales = s[s["sale_year"] <= TRAIN[1]]["sale"].value_counts()
     s["sale_cat"] = s["sale"].where(s["sale"].isin(big_sales[big_sales >= 1000].index), "OTHER")
 

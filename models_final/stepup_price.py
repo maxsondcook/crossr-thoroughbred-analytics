@@ -34,8 +34,11 @@ SHRINK = {"sire": 20, "dam": 2, "damsire": 20, "nick": 5}  # pseudo-lots pulling
 
 
 # ------------------------------------------------------------------ data
-def auction_table() -> pd.DataFrame:
+def auction_table(extra: pd.DataFrame | None = None) -> pd.DataFrame:
+    """All lots aged 0-2; `extra` adds rows in the sales_lots.csv layout (e.g. obs_lots.as_sales_lots())."""
     s = pd.read_csv(c.DATA / "sales_lots.csv", low_memory=False)
+    if extra is not None:
+        s = pd.concat([s, extra], ignore_index=True)
     s["sale_year"] = pd.to_numeric(s["catalog_year"], errors="coerce")
     s["birth_year"] = pd.to_numeric(s["birth_year"], errors="coerce")
     s["age"] = s["sale_year"] - s["birth_year"]

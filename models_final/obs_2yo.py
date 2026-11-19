@@ -198,7 +198,7 @@ def main() -> None:
     preds = []
     for y in (2025, 2026):
         tr, te = sold[sold["sale_year"] < y], sold[sold["sale_year"] == y]
-        out = te[["sale_year", "sale", "log_price", "ut_z_day", "breeze_known", "has_prev"]].copy()
+        out = te[["sale_id", "hip_number", "sale_year", "sale", "log_price", "ut_z_day", "breeze_known", "has_prev"]].copy()
         for tag, X in (("no breeze", BASE_X), ("with breeze", BASE_X + BREEZE_X)):
             out[f"gb {tag}"] = gbm().fit(tr[X], tr["log_price"]).predict(te[X])
             lt, le = lin_frame(tr, X), lin_frame(te, X)
@@ -224,6 +224,11 @@ def main() -> None:
     t = t.assign(band=pd.qcut(t["ut_z_day"], 5, labels=["fastest 20%", "2nd", "3rd", "4th", "slowest 20%"]))
     print("median sold price by breeze speed (vs same distance, same day):")
     print(t.groupby("band", observed=True)["price"].agg(["size", "median"]).round(0).to_string())
+    p.to_pickle(F.ART / "obs_2yo_preds.pkl")
+    X = BASE_X + BREEZE_X
+    import joblib
+    joblib.dump({"gb": gbm().fit(sold[X], sold["log_price"]), "features": X, "trained_through": int(sold["sale_year"].max()),
+                 "sale_categories": list(d["sale_cat"].cat.categories)}, F.ART / "obs_2yo.joblib")
     (F.ART / "obs_2yo_results.json").write_text(json.dumps(
         {"test": rows, "by_year": by.to_dict(orient="index"), "price_x_per_fifth_faster_1_8": float(np.exp(-per_fifth)),
          "lots_sold_2024_2026": len(sold)}, indent=2, default=float))
