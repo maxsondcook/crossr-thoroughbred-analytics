@@ -147,3 +147,20 @@ def sale_price_v3(lot: dict) -> dict:
     lo = float(art["q10"].predict(x)[0]) - art["widen_low_by_tier"][t]
     hi = float(art["q90"].predict(x)[0]) + art["widen_high_by_tier"][t]
     return {"price": math.exp(mid), "low_80": math.exp(min(lo, mid)), "high_80": math.exp(max(hi, mid))}
+
+
+def sale_price_rolling(lot: dict) -> dict:
+    """Yearly-retrained model (rolling_price.py): v3's inputs, LightGBM weighted toward recent
+    years, plus a bias shift from the last three years' out-of-time misses. Build `lot` as for
+    sale_price_v3. Retrain after each year's last sale."""
+    art = _load("price_rolling")
+    d = pd.DataFrame([lot])
+    for col, cats in art["categories"].items():
+        v = d[col].astype(str).where(d[col].astype(str).isin(cats), "OTHER")
+        d[col] = pd.Categorical(v, categories=cats)
+    x = d[art["features"]]
+    mid = float(art["gb"].predict(x)[0]) + art["shift"]
+    t = int(np.digitize(d["sale_level"].iloc[0], art["tier_cuts"]))
+    lo = float(art["q10"].predict(x)[0]) - art["widen_low_by_tier"][t]
+    hi = float(art["q90"].predict(x)[0]) + art["widen_high_by_tier"][t]
+    return {"price": math.exp(mid), "low_80": math.exp(min(lo, mid)), "high_80": math.exp(max(hi, mid))}

@@ -140,6 +140,18 @@ def add_v3_inputs(s: pd.DataFrame) -> pd.DataFrame:
     # 4. black type (IFHA graded races only), linked through catalog pedigrees
     ev = graded_events()
     s["dam_key"] = s["dam_n"] + "|" + s["damsire_n"]
+    # Catalog pedigrees of named (racing) horses carry no damsire, so a graded horse's dam is known
+    # by name only ("NAME|"). Link her to a sale-records mare (name + damsire) when exactly one mare
+    # with that name has a known damsire and the horse was foaled within her producing years (+-4).
+    full = s[s["damsire_n"] != ""]
+    span = full.groupby("dam_key")["birth_year"].agg(["min", "max"])
+    keys = full.groupby("dam_n")["dam_key"].unique()
+    unique_key = keys[keys.map(len) == 1].map(lambda k: k[0])
+    name = ev["dam_key"].str[:-1]
+    cand = name.map(unique_key)
+    lo, hi = cand.map(span["min"]), cand.map(span["max"])
+    ok = ev["dam_key"].str.endswith("|") & cand.notna() & ev["fy"].between(lo - 4, hi + 4)
+    ev.loc[ok, "dam_key"] = cand[ok]
     # her foals by class, counted before the sale year: black type < GSW < G1/G2 winner < G1W < MG1W
     for col, src, key in (("dam_bt", "bt_year", "dam_key"), ("dam_gsw", "win_year", "dam_key"),
                           ("dam_g12w", "g12_year", "dam_key"), ("dam_g1w", "g1_year", "dam_key"),
