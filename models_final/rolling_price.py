@@ -41,18 +41,23 @@ import v3_price as V
 
 warnings.filterwarnings("ignore")
 SESSION_X = ["session", "session_pct", "session_known"]
-GB_X = V.GB_X  # session as an input was tried and hurt (R2 0.583 vs 0.592); --session-x adds it
+RAW_X = ["foal_doy", "dob_known"]  # foaling date from the raw files (sessions.add_raw_fields)
+GB_X = V.GB_X + RAW_X  # session as an input was tried and hurt (R2 0.583 vs 0.592); --session-x adds it
 FIRST_YEAR = 2008      # first out-of-time year (needs a few training years before it)
 HALF_LIVES = [None, 12, 8, 5, 3]
 SHRINK_K = [None, 1000, 300, 100, 30, 10]  # None = no within-sale update
+SIRE_K = [None, 100, 30, 10, 5, 2]          # None = no sire update
+MIN_GROUP = 300  # fewest earlier-year lots for an age x tier range group; else the tier's widening
 
 
 def frame(obs: bool) -> pd.DataFrame:
-    cache = F.ART / ("v3_frame_obs.pkl" if obs else "v3_frame.pkl")
+    """v3's inputs, with the consignor filled from the raw files (Keeneland) and the foaling date."""
+    cache = F.ART / ("v4_frame_obs.pkl" if obs else "v4_frame.pkl")
     if cache.exists():
         s = pd.read_pickle(cache)
     else:
-        s = V.add_v3_inputs(S.add_family_effects(S.auction_table(OL.as_sales_lots() if obs else None)))
+        a = SS.add_raw_fields(S.auction_table(OL.as_sales_lots() if obs else None))
+        s = V.add_v3_inputs(S.add_family_effects(a))
         s.to_pickle(cache)
     s = SS.add_sessions(s)
     if "obs_session" in s:
@@ -93,8 +98,8 @@ def one_year(s: pd.DataFrame, y: int, half_life, params: dict, n_per_row: float,
     w = weights(past["sale_year"], y, half_life)
     n = int(n_per_row * len(past))
     m = fit_censored(past, w, params, n)
-    out = now[["sale_year", "sale_level", "age", "sale", "source_file", "session", "is_obs", "log_price"]].assign(
-        raw=m.predict(now[GB_X]))
+    out = now[["sale_year", "sale_level", "age", "sale", "source_file", "session", "is_obs", "sire_n", "log_price"]].assign(
+        raw=m.predict(now[GB_X]), month=now["sale"].astype(str).map(S.MG.sale_month))
     if ranges:
         sold = past["rna"].to_numpy() == 0
         ps, ws = past[sold], w[sold]
@@ -119,8 +124,38 @@ def within_sale(p: pd.DataFrame, k) -> pd.Series:
     return adj.reindex(p.index).fillna(0.0)
 
 
-def finish(p: pd.DataFrame, cuts, k=None) -> pd.DataFrame:
-    """Bias shift, within-sale update and range widening, each from earlier information only."""
+def sire_earlier(p: pd.DataFrame, res: pd.Series) -> pd.DataFrame:
+    """For each lot: sum and count of `res` over the same sire's lots sold EARLIER the same year:
+    at a sale in an earlier month, or in an earlier session of the same sale. Sales in the same
+    month (other than the lot's own) don't count, since their order isn't known."""
+    q = p[["sale_year", "sire_n", "month", "source_file", "session"]].assign(res=res)
+    q = q[q["sire_n"].astype(str) != ""].reset_index()
+    out = []
+    for _, g in q.groupby("sale_year"):
+        m = g.merge(g, on="sire_n", suffixes=("", "_o"))
+        early = (m["month_o"] < m["month"]) | ((m["source_file_o"] == m["source_file"]) & (m["session_o"] < m["session"]))
+        out.append(m[early].groupby("index")["res_o"].agg(["sum", "count"]))
+    return pd.concat(out).reindex(p.index).fillna(0.0)
+
+
+def group(p: pd.DataFrame) -> pd.Series:
+    """Range group: price tier x age (0-2)."""
+    return p["tier"] * 3 + p["age"].clip(0, 2).astype(int)
+
+
+def widen(prev: pd.DataFrame, g: int) -> tuple[float, float]:
+    """How far to widen the low and high ends so `prev` (out-of-time) would have held 80%:
+    by tier x age when that group has MIN_GROUP lots, else by tier."""
+    m = group(prev) == g
+    if m.sum() < MIN_GROUP:
+        m = prev["tier"] == g // 3
+    lev = min(0.90 * (1 + 1 / max(m.sum(), 1)), 1.0)
+    return (float(np.quantile((prev["q10a"] - prev["log_price"])[m], lev)),
+            float(np.quantile((prev["log_price"] - prev["q90a"])[m], lev)))
+
+
+def finish(p: pd.DataFrame, cuts, k=None, ks=None, sire_sums: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Bias shift, within-sale update, sire update and range widening, each from earlier information only."""
     p = p.copy()
     p["tier"] = np.digitize(p["sale_level"], cuts)
     p["shift"] = 0.0
@@ -128,19 +163,24 @@ def finish(p: pd.DataFrame, cuts, k=None) -> pd.DataFrame:
         prev3 = p[p["sale_year"].between(y - 3, y - 1)]
         p.loc[p["sale_year"] == y, "shift"] = float((prev3["log_price"] - prev3["raw"]).mean()) if len(prev3) else 0.0
     p["adj"] = within_sale(p, k)
-    p["pred"] = p["raw"] + p["shift"] + p["adj"]
+    p["sire_adj"] = 0.0
+    if ks is not None:
+        if sire_sums is None:
+            sire_sums = sire_earlier(p, p["log_price"] - p["raw"] - p["shift"] - p["adj"])
+        p["sire_adj"] = sire_sums["sum"] / (sire_sums["count"] + ks)
+    p["pred"] = p["raw"] + p["shift"] + p["adj"] + p["sire_adj"]
     if "q10" in p:
-        p["q10a"], p["q90a"] = p["q10"] + p["adj"], p["q90"] + p["adj"]
+        move = p["adj"] + p["sire_adj"]
+        p["q10a"], p["q90a"] = p["q10"] + move, p["q90"] + move
         p["lo"], p["hi"] = np.nan, np.nan
+        p["grp"] = group(p)
         for y in sorted(p["sale_year"].unique()):
             prev5 = p[p["sale_year"].between(y - 5, y - 1)]
-            for t in range(3):
-                pm, cm = prev5["tier"] == t, (p["sale_year"] == y) & (p["tier"] == t)
-                if not pm.any():
-                    continue
-                lev = min(0.90 * (1 + 1 / pm.sum()), 1.0)
-                wl = np.quantile((prev5["q10a"] - prev5["log_price"])[pm], lev)
-                wh = np.quantile((prev5["log_price"] - prev5["q90a"])[pm], lev)
+            if not len(prev5):
+                continue
+            for g in sorted(p.loc[p["sale_year"] == y, "grp"].unique()):
+                cm = (p["sale_year"] == y) & (p["grp"] == g)
+                wl, wh = widen(prev5, g)
                 p.loc[cm, "lo"] = np.minimum(p.loc[cm, "q10a"] - wl, p.loc[cm, "pred"])
                 p.loc[cm, "hi"] = np.maximum(p.loc[cm, "q90a"] + wh, p.loc[cm, "pred"])
     return p
@@ -204,19 +244,39 @@ def main() -> None:
     print("within-sale update, 2019-2020 R2 by k: " + ", ".join(f"{k} {v:.4f}" for k, v in ktune.items())
           + f" -> k = {best_k}", flush=True)
 
-    p_no, p = finish(raw, cuts, None), finish(raw, cuts, best_k)
+    # 4. sire update: shrinkage picked on 2019-2020, given the within-sale update
+    f_k = finish(raw, cuts, best_k)
+    sums = sire_earlier(f_k, f_k["log_price"] - f_k["raw"] - f_k["shift"] - f_k["adj"])
+    stune = {}
+    for ks in SIRE_K:
+        f = finish(raw, cuts, best_k, ks, sums)
+        f = f[f["sale_year"].between(2019, 2020)]
+        stune[str(ks)] = S.score(f["log_price"], f["pred"])["R2"]
+    best_ks = max(SIRE_K, key=lambda k: stune[str(k)])
+    print("sire update, 2019-2020 R2 by k: " + ", ".join(f"{k} {v:.4f}" for k, v in stune.items())
+          + f" -> k = {best_ks}", flush=True)
+
+    p_no, p_ws = finish(raw, cuts, None), finish(raw, cuts, best_k)
+    p = finish(raw, cuts, best_k, best_ks, sums)
     p.to_pickle(F.ART / f"rolling_preds{tag}.pkl")
-    te, te_no = p[p["sale_year"] >= 2021], p_no[p_no["sale_year"] >= 2021]
-    base = pd.read_pickle(F.ART / "rolling_preds_base.pkl")
-    base = base[base["sale_year"] >= 2021]
-    print("\nHeld-out 2021-2025, sold lots:")
-    res = {"base (yearly retrain, 2026-11-18)": report(base, "before: yearly retrain (Keeneland + Fasig)"),
-           "this run, no within-sale update": report(te_no[te_no["is_obs"] == 0], "this run, no within-sale update"),
-           "this run + within-sale update": report(te[te["is_obs"] == 0], "this run + within-sale update")}
+    te, te_no, te_ws = (d[d["sale_year"] >= 2021] for d in (p, p_no, p_ws))
+    print("\nHeld-out 2021-2025, sold lots (Keeneland + Fasig-Tipton unless marked):")
+    res = {}
+    for name, f in (("yearly retrain (2026-11-18)", "rolling_preds_base.pkl"),
+                    ("+ within-sale update (2026-11-19, cf70efc)", f"rolling_preds{'_obs' if a.obs else ''}_cf70efc.pkl")):
+        if (F.ART / f).exists():
+            b = pd.read_pickle(F.ART / f)
+            b = b[(b["sale_year"] >= 2021) & (b.get("is_obs", 0) == 0)]
+            res[name] = report(b, name)
+    res["this run: + raw-file consignor and foaling date"] = report(te_no[te_no["is_obs"] == 0], "+ raw-file consignor, foaling date")
+    res["this run + within-sale update"] = report(te_ws[te_ws["is_obs"] == 0], "  + within-sale update")
+    res["this run + within-sale + sire update (saved)"] = report(te[te["is_obs"] == 0], "  + sire update (saved)")
     if a.obs:
         res["all lots incl. OBS"] = report(te, "all lots incl. OBS")
         res["OBS lots only"] = report(te[te["is_obs"] == 1], "OBS lots only")
-        res["OBS lots only, no within-sale update"] = report(te_no[te_no["is_obs"] == 1], "OBS lots only, no within-sale update")
+    cov_g = te.groupby(["tier", "age"]).apply(lambda d: pd.Series({
+        "lots": len(d), "coverage_80": ((d["log_price"] >= d["lo"]) & (d["log_price"] <= d["hi"])).mean()}), include_groups=False)
+    print("\n80% range by price tier x age (0 cheap, 1 middle, 2 top-priced):\n" + cov_g.round(3).to_string())
     by_year = te.groupby("sale_year").apply(lambda d: pd.Series({
         "lots": len(d), **S.score(d["log_price"], d["pred"], d["lo"], d["hi"])}), include_groups=False)
     print("\nby year:\n" + by_year.round(3).to_string())
@@ -231,12 +291,14 @@ def main() -> None:
         print(f"  {part:<10} R2 {S.score(g0['log_price'], g0['pred'])['R2']:.3f} -> {S.score(g['log_price'], g['pred'])['R2']:.3f}, "
               f"bias {S.score(g0['log_price'], g0['pred'])['bias']:+.3f} -> {S.score(g['log_price'], g['pred'])['bias']:+.3f}")
     cov_t = te.groupby("tier").apply(lambda d: ((d["log_price"] >= d["lo"]) & (d["log_price"] <= d["hi"])).mean(), include_groups=False)
-    print("coverage by tier (cheap, middle, dear): " + ", ".join(f"{v:.1%}" for v in cov_t))
+    print("coverage by tier (cheap, middle, top-priced): " + ", ".join(f"{v:.1%}" for v in cov_t))
+    print(f"below range {(te['log_price'] < te['lo']).mean():.1%}, above {(te['log_price'] > te['hi']).mean():.1%}")
 
     (F.ART / f"price_rolling{tag}_results.json").write_text(json.dumps(
-        {"half_life": best_hl, "tune": tune, "within_sale_k": best_k, "k_tune": ktune, "test": res,
-         "by_year": by_year.to_dict(orient="index"), "by_age": by_age.to_dict(orient="index"),
-         "coverage_by_tier": cov_t.tolist()}, indent=2, default=float))
+        {"half_life": best_hl, "tune": tune, "within_sale_k": best_k, "k_tune": ktune, "sire_k": best_ks, "sire_k_tune": stune,
+         "test": res, "by_year": by_year.to_dict(orient="index"), "by_age": by_age.to_dict(orient="index"),
+         "coverage_by_tier": cov_t.tolist(), "coverage_by_tier_age": {f"{t}_{a_}": v for (t, a_), v in cov_g["coverage_80"].items()}},
+        indent=2, default=float))
 
     # 4. the model to use for 2026+: trained on every year, weighted toward the latest
     if not a.no_final:
@@ -245,18 +307,14 @@ def main() -> None:
         n = int(n_per_row * len(s))
         sold = s["rna"].to_numpy() == 0
         last5 = p[p["sale_year"].between(y - 5, y - 1)]
-        widen = {"low": [], "high": []}
-        for t in range(3):
-            m = last5["tier"] == t
-            lev = min(0.90 * (1 + 1 / m.sum()), 1.0)
-            widen["low"].append(float(np.quantile((last5["q10a"] - last5["log_price"])[m], lev)))
-            widen["high"].append(float(np.quantile((last5["log_price"] - last5["q90a"])[m], lev)))
+        wid = [widen(last5, g) for g in range(9)]  # group = tier * 3 + age
         prev3 = p[p["sale_year"].between(y - 3, y - 1)]
         joblib.dump({"gb": fit_censored(s, w, params, n),
                      "q10": V.lgbm(objective="quantile", alpha=0.10, n_estimators=n, **params).fit(s[sold][GB_X], s[sold]["log_price"], sample_weight=w[sold]),
                      "q90": V.lgbm(objective="quantile", alpha=0.90, n_estimators=n, **params).fit(s[sold][GB_X], s[sold]["log_price"], sample_weight=w[sold]),
-                     "shift": float((prev3["log_price"] - prev3["raw"]).mean()), "within_sale_k": best_k,
-                     "widen_low_by_tier": widen["low"], "widen_high_by_tier": widen["high"], "tier_cuts": cuts.tolist(),
+                     "shift": float((prev3["log_price"] - prev3["raw"]).mean()), "within_sale_k": best_k, "sire_k": best_ks,
+                     "widen_low_by_group": [w[0] for w in wid], "widen_high_by_group": [w[1] for w in wid],
+                     "tier_cuts": cuts.tolist(),
                      "features": GB_X, "half_life": best_hl, "params": params, "trained_through": y - 1,
                      "categories": {k: list(s[k].cat.categories) for k in V.CATS}},
                     F.ART / f"price_rolling{tag}.joblib")

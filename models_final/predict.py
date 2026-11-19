@@ -150,28 +150,33 @@ def sale_price_v3(lot: dict) -> dict:
 
 
 def sale_price_rolling(lot: dict, *, earlier_sessions_miss: float | None = None, earlier_sessions_n: int = 0,
-                       with_obs: bool = True) -> dict:
-    """Yearly-retrained model (rolling_price.py): v3's inputs plus session, LightGBM weighted
-    toward recent years, a bias shift from the last three years' out-of-time misses, and an
-    optional within-sale update. Build `lot` as for sale_price_v3, plus session / session_pct /
-    session_known (sessions.add_sessions). Retrain after each year's last sale.
+                       sire_earlier_miss: float | None = None, sire_earlier_n: int = 0, with_obs: bool = True) -> dict:
+    """Yearly-retrained model (rolling_price.py): v3's inputs plus foaling date, LightGBM weighted
+    toward recent years, a bias shift from the last three years' out-of-time misses, and two
+    optional updates from lots already sold this year. Build `lot` with
+    rolling_price.frame(obs=True) (v3 inputs + raw-file consignor and foaling date).
+    Retrain after each year's last sale.
 
-    earlier_sessions_miss: average (log price - this model's prediction) over the lots already
-                           sold in this sale's earlier sessions; earlier_sessions_n: how many.
+    earlier_sessions_miss / _n: average (log price - prediction) over the lots already sold in
+        this sale's earlier sessions, and how many.
+    sire_earlier_miss / _n: the same for this sire's lots sold earlier this year (earlier-month
+        sales, or earlier sessions of this sale), measured after the within-sale update.
     """
     art = _load("price_rolling_obs" if with_obs and (F.ART / "price_rolling_obs.joblib").exists() else "price_rolling")
     adj = 0.0
     if earlier_sessions_miss is not None and art.get("within_sale_k") is not None:
-        adj = earlier_sessions_miss * earlier_sessions_n / (earlier_sessions_n + art["within_sale_k"])
+        adj += earlier_sessions_miss * earlier_sessions_n / (earlier_sessions_n + art["within_sale_k"])
+    if sire_earlier_miss is not None and art.get("sire_k") is not None:
+        adj += sire_earlier_miss * sire_earlier_n / (sire_earlier_n + art["sire_k"])
     d = pd.DataFrame([lot])
     for col, cats in art["categories"].items():
         v = d[col].astype(str).where(d[col].astype(str).isin(cats), "OTHER")
         d[col] = pd.Categorical(v, categories=cats)
     x = d[art["features"]]
     mid = float(art["gb"].predict(x)[0]) + art["shift"] + adj
-    t = int(np.digitize(d["sale_level"].iloc[0], art["tier_cuts"]))
-    lo = float(art["q10"].predict(x)[0]) + adj - art["widen_low_by_tier"][t]
-    hi = float(art["q90"].predict(x)[0]) + adj + art["widen_high_by_tier"][t]
+    g = int(np.digitize(d["sale_level"].iloc[0], art["tier_cuts"])) * 3 + min(max(int(d["age"].iloc[0]), 0), 2)
+    lo = float(art["q10"].predict(x)[0]) + adj - art["widen_low_by_group"][g]
+    hi = float(art["q90"].predict(x)[0]) + adj + art["widen_high_by_group"][g]
     return {"price": math.exp(mid), "low_80": math.exp(min(lo, mid)), "high_80": math.exp(max(hi, mid))}
 
 

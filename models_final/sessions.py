@@ -1,4 +1,4 @@
-"""Session (sale day) of every lot, read from the raw sale files in sales_data/.
+"""Session (sale day), consignor and foaling date of every lot, read from the raw sale files.
 
     ../.venv/bin/python sessions.py      # prints coverage
 
@@ -25,9 +25,9 @@ def _keeneland(text: str) -> list[tuple[int, int]]:
     rows = list(csv.reader(io.StringIO(text)))
     if len(rows) > 3 and len(rows[1]) == len(rows[0]):  # proper line breaks
         h = [x.strip().lower() for x in rows[0]]
-        si, hi = h.index("session"), h.index("hip")
-        return [(int(r[hi]), int(r[si])) for r in rows[1:] if len(r) > max(si, hi) and r[hi].strip().isdigit()
-                and r[si].strip().isdigit()]
+        si, hi, pi, di = h.index("session"), h.index("hip"), h.index("propertyline1"), h.index("dob")
+        return [(int(r[hi]), int(r[si]), r[pi].strip(), r[di].strip()) for r in rows[1:]
+                if len(r) > max(si, hi, pi, di) and r[hi].strip().isdigit() and r[si].strip().isdigit()]
     f = [x for r in rows for x in r]
     head = [x.strip().lower() for x in f[:16]]
     if head[:2] != ["session", "hip"]:
@@ -41,7 +41,7 @@ def _keeneland(text: str) -> list[tuple[int, int]]:
         hip = f[i].strip()
         if not hip.isdigit():
             break
-        out.append((int(hip), cur))
+        out.append((int(hip), cur, f[i + 1].strip(), f[i + 4].strip()))
         glued = f[i + 15].strip() if i + 15 < len(f) else ""
         if glued.endswith(str(cur + 1)):
             cur += 1
@@ -51,17 +51,19 @@ def _keeneland(text: str) -> list[tuple[int, int]]:
     return out
 
 
-def _fasig(df: pd.DataFrame) -> list[tuple[int, int]]:
+def _fasig(df: pd.DataFrame) -> list[tuple]:
     cols = {c.strip().lower(): c for c in df.columns}
     if "session" not in cols or "hip" not in cols:
         return []
+    cons = df[cols["property line"]] if "property line" in cols else pd.Series(np.nan, index=df.index)
+    dob = df[cols["year of birth"]] if "year of birth" in cols else pd.Series(np.nan, index=df.index)
     ses, hip = df[cols["session"]], pd.to_numeric(df[cols["hip"]], errors="coerce")
     key = pd.to_datetime(ses, errors="coerce", format="mixed")
     if key.isna().mean() > 0.5:
         key = pd.to_numeric(ses, errors="coerce")
     rank = key.rank(method="dense")
     ok = hip.notna() & rank.notna()
-    return list(zip(hip[ok].astype(int), rank[ok].astype(int)))
+    return list(zip(hip[ok].astype(int), rank[ok].astype(int), cons[ok], dob[ok]))
 
 
 def sessions() -> pd.DataFrame:
@@ -74,15 +76,31 @@ def sessions() -> pd.DataFrame:
                 pairs = _fasig(pd.read_csv(p, dtype=str, encoding="utf-8-sig", on_bad_lines="skip"))
         except Exception:  # noqa: BLE001 - a malformed file just gets no sessions
             pairs = []
-        rows += [(p.name, h, s) for h, s in pairs]
-    d = pd.DataFrame(rows, columns=["source_file", "hip_i", "session"]).drop_duplicates(["source_file", "hip_i"])
+        rows += [(p.name, *x) for x in pairs]
+    d = pd.DataFrame(rows, columns=["source_file", "hip_i", "session", "consignor_raw", "dob"]).drop_duplicates(["source_file", "hip_i"])
+    d["consignor_raw"] = d["consignor_raw"].astype(str).str.strip().replace({"": None, "nan": None})
+    dob = pd.to_datetime(d["dob"], errors="coerce", format="mixed")
+    d["dob"] = dob.where(dob.dt.year >= 1990)
     d["n_sessions"] = d.groupby("source_file")["session"].transform("max")
     return d
 
 
+def add_raw_fields(s: pd.DataFrame) -> pd.DataFrame:
+    """Before the pipeline's features: fill the consignor where sales_lots.csv has none (Keeneland
+    lists it as the property line) and add the foaling date (day of year; earlier = more mature)."""
+    d = sessions()[["source_file", "hip_i", "consignor_raw", "dob"]]
+    s = s.copy()
+    s["hip_i"] = pd.to_numeric(s["hip"], errors="coerce").astype("Int64")
+    s = s.merge(d.astype({"hip_i": "Int64"}), on=["source_file", "hip_i"], how="left")
+    s["consignor"] = s["consignor"].where(s["consignor"].notna(), s["consignor_raw"])
+    s["foal_doy"] = s["dob"].dt.dayofyear.where(s["dob"].dt.year == s["birth_year"])
+    s["dob_known"] = s["foal_doy"].notna().astype(int)
+    return s.drop(columns=["hip_i", "consignor_raw", "dob"])
+
+
 def add_sessions(s: pd.DataFrame) -> pd.DataFrame:
     """session number, its position in the sale (0 = first day, 1 = last) and whether it's known."""
-    d = sessions()
+    d = sessions()[["source_file", "hip_i", "session", "n_sessions"]]
     s = s.copy()
     s["hip_i"] = pd.to_numeric(s["hip"], errors="coerce").astype("Int64")
     s = s.merge(d.astype({"hip_i": "Int64"}), on=["source_file", "hip_i"], how="left")
