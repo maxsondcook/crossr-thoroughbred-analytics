@@ -224,7 +224,15 @@ def table_version(table: str) -> float:
 
 
 def load_table(table: str, refresh: bool = False) -> list[dict]:
-    """Return rows for one of the 8 tables. Reloads when the table version changes."""
+    """Return rows for one of the 8 tables. Reloads when the table version changes.
+
+    With no DATABASE_URL the portfolio demonstration still imports. Callers get an
+    empty table instead of a connection error; nothing is read from disk.
+    """
+    from crossr_core import railway_db
+
+    if not railway_db.enabled():
+        return []
     with _LOCK:
         mtime = _mtime(table)
         if refresh or table not in _ROWS or _MTIME.get(table) != mtime:

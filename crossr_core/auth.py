@@ -92,12 +92,14 @@ def verify_password(password: str, stored: str) -> bool:
 
 def public_user(row):
     from crossr_core import access
+    from crossr_core.roles import role_for_email
 
     return {
         "id": row["id"],
         "email": row["email"],
         "username": row["username"],
         "is_owner": access.is_owner(row["email"]),
+        "role": role_for_email(row["email"]),
     }
 
 
@@ -143,10 +145,17 @@ def create_user(email, username, password, preferences=None):
             "INSERT INTO preferences (user_id, payload, updated_at) VALUES (?, ?, ?)",
             (user_id, json.dumps(_clean_prefs(prefs)), now),
         )
-        token = _new_session(conn, user_id, now)
+        token = _new_session(conn, user_id, now, cleaned["email"])
         conn.commit()
         user = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
-        return {"user": public_user(user), "token": token, "preferences": _clean_prefs(prefs)}, None
+        from crossr_core.roles import session_lifetime
+
+        return {
+            "user": public_user(user),
+            "token": token,
+            "preferences": _clean_prefs(prefs),
+            "max_age": session_lifetime(cleaned["email"]),
+        }, None
     finally:
         conn.close()
 
@@ -168,7 +177,7 @@ def login(identifier, password, preferences=None):
         if access.lock_enabled() and not access.is_allowed(row["email"]):
             return None, "Your access hasn't been approved, or has been withdrawn. Request access to ask again."
         now = int(time.time())
-        token = _new_session(conn, row["id"], now)
+        token = _new_session(conn, row["id"], now, row["email"])
         prefs = get_preferences(row["id"], conn)
         if isinstance(preferences, dict):
             prefs = _merge_prefs(prefs, preferences)
@@ -178,13 +187,23 @@ def login(identifier, password, preferences=None):
                 (row["id"], json.dumps(prefs), now),
             )
         conn.commit()
-        return {"user": public_user(row), "token": token, "preferences": prefs}, None
+        from crossr_core.roles import session_lifetime
+
+        return {
+            "user": public_user(row),
+            "token": token,
+            "preferences": prefs,
+            "max_age": session_lifetime(row["email"]),
+        }, None
     finally:
         conn.close()
 
 
 def logout(token):
-    if not token:
+    from crossr_core import demo_session, railway_db
+
+    demo_session.revoke(token)
+    if not token or not railway_db.enabled():
         return
     conn = connect()
     try:
@@ -197,18 +216,37 @@ def logout(token):
 def user_from_session(token):
     if not token:
         return None
+    from crossr_core import demo_session
+
+    portfolio = demo_session.lookup(token)
+    if portfolio:
+        return portfolio
+    from crossr_core import railway_db
+
+    if not railway_db.enabled():
+        return None
+    from crossr_core.roles import access_deadline, session_still_valid
+
     now = int(time.time())
     conn = connect()
     try:
         row = conn.execute(
             """
-            SELECT u.* FROM sessions s
+            SELECT u.*, s.created_at AS session_created, s.expires_at AS session_expires
+            FROM sessions s
             JOIN users u ON u.id = s.user_id
             WHERE s.token = ? AND s.expires_at > ?
             """,
             (token, now),
         ).fetchone()
-        return public_user(row) if row else None
+        if not row:
+            return None
+        created, expires = int(row["session_created"]), int(row["session_expires"])
+        if not session_still_valid(row["email"], created, expires, now):
+            return None
+        user = public_user(row)
+        user["access_expires_at"] = access_deadline(row["email"], created, expires)
+        return user
     finally:
         conn.close()
 
@@ -253,11 +291,14 @@ def save_preferences(user_id, payload):
         conn.close()
 
 
-def _new_session(conn, user_id, now):
+def _new_session(conn, user_id, now, email=None):
+    from crossr_core.roles import session_lifetime
+
     token = secrets.token_urlsafe(32)
+    lifetime = session_lifetime(email) if email else SESSION_DAYS * 86400
     conn.execute(
         "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
-        (token, user_id, now, now + SESSION_DAYS * 86400),
+        (token, user_id, now, now + lifetime),
     )
     return token
 

@@ -37,6 +37,18 @@ button, input, select { font: inherit; color: inherit; }
 
 .shell { max-width: 1280px; margin: 0 auto; padding: 18px 22px 48px; }
 
+.demo-banner {
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--gold);
+  background: rgba(212, 175, 55, 0.08);
+  color: var(--text);
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  line-height: 1.45;
+}
+
 .topbar {
   display: flex;
   align-items: center;

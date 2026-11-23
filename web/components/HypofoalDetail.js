@@ -73,6 +73,17 @@ export default function HypofoalDetail({ report, onBack = null, loading = false,
       <p className="sub">
         {horseCaps(report.sire)} × {horseCaps(report.dam)}
       </p>
+      {report.inbreeding ? (
+        <p className="sub">
+          Cross-inbreeding {Number(report.inbreeding.coefficient_pct || 0).toFixed(2)}%.
+          {" "}
+          {(report.inbreeding.dam_side_linebreeding || []).length
+            ? `Dam-side duplicates: ${(report.inbreeding.dam_side_linebreeding || []).slice(0, 2).join("; ")}.`
+            : "No duplicated ancestor."}
+          {" "}
+          The coefficient counts sire-by-dam matches.
+        </p>
+      ) : null}
 
       <div className="dash hypofoal-panels" style={{ marginTop: 12, gridTemplateColumns: "max-content minmax(360px, 1fr)" }}>
         <div>

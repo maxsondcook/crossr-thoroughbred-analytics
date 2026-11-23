@@ -28,11 +28,11 @@ export default function Home() {
     <main className="landing">
       <section className="landing-hero">
         <div className="landing-copy">
-          <span className="landing-eyebrow">Thoroughbred pedigree &amp; sales intelligence</span>
-          <h1>Buy or breed the next superstar</h1>
+          <span className="landing-eyebrow">Thoroughbred analytics</span>
+          <h1>Pedigree, mating, and auction research in one workspace</h1>
           <p className="landing-lead">
-            Crossr brings stallion records, mating analysis and sale catalogs into one workspace,
-            so you can judge a cross or a yearling on the evidence.
+            Crossr joins horse identity, five-generation pedigrees, graded-stakes crosses,
+            and sale outcomes so a mating or a catalog hip can be read as one record.
           </p>
           <div className="landing-cta">
             <Link className="primary" href="/stallions">Browse stallions</Link>

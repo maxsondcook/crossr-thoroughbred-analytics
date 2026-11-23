@@ -37,6 +37,7 @@ OPEN_PATHS = {
     "/api/auth/logout",
     "/api/auth/me",
     "/api/access/guest/redeem",  # one-time guest links (crossr_core/guest_pass.py)
+    "/api/auth/demo-login",  # local portfolio demo; handler 404s unless CROSSR_PORTFOLIO_DEMO=1
 }
 
 SCHEMA = """
@@ -191,17 +192,37 @@ _cache_lock = threading.Lock()
 CACHE_SECONDS = 60
 
 
+def _session_user_is_current(user: dict | None) -> dict | None:
+    """Drop a cached demo user once access_expires_at has passed. Admin cache is unchanged."""
+    if not user:
+        return None
+    deadline = user.get("access_expires_at")
+    if deadline is not None and time.time() >= float(deadline):
+        return None
+    return user
+
+
 def user_for_request(token: str | None, lookup_user) -> dict | None:
     """The signed-in, approved user behind a session cookie, or None. Cached for a minute so the
-    lock costs one database read per visitor per minute, not one per request."""
+    lock costs one database read per visitor per minute, not one per request.
+
+    Demo sessions are not cached: a 24-hour pass has to die on the next request, not a minute later.
+    Portfolio-demo sessions are already checked by lookup_user and do not consult access_requests.
+    """
     if not token:
         return None
     now = time.monotonic()
     with _cache_lock:
         hit = _allowed_cache.get(token)
         if hit and now - hit[0] < CACHE_SECONDS:
-            return hit[1]
+            return _session_user_is_current(hit[1])
     user = lookup_user(token)
+    if user and user.get("portfolio_demo"):
+        return _session_user_is_current(user)
+    if user and user.get("role") == "demo":
+        if not is_allowed(user.get("email")):
+            return None
+        return _session_user_is_current(user)
     if user and not is_allowed(user.get("email")):
         user = None
     with _cache_lock:

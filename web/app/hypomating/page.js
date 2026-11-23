@@ -359,6 +359,13 @@ function HypomatingInner() {
             <div className="panel">
               <h4>BROODMARE · {horseCaps(result.mare)}</h4>
               {result.damsire ? <p className="sub">DAMSIRE: {horseCaps(result.damsire)}</p> : null}
+              {brood?.inbreeding ? (
+                <p className="sub">
+                  Inbreeding {Number(brood.inbreeding.coefficient_pct || 0).toFixed(2)}%.
+                  {" "}
+                  {(brood.inbreeding.cross_inbreeding || []).join("; ") || "No sire-by-dam match."}
+                </p>
+              ) : null}
               <PedigreeChart
                 tree={brood?.pedigree}
                 showSubject={false}
