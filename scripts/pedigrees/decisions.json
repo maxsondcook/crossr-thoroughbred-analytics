@@ -1,0 +1,145 @@
+{
+ "note": "Owner's rulings on parent conflicts (2026-11-23): trust Equibase where it is one side; the rest are typos, fixed to the spelling Equibase uses. Read by build_pedigrees.py on every run.",
+ "renames": {
+  "_note": "Typos fixed everywhere the name appears (hand-typed trees and sale files). Name -> correct name.",
+  "GO THE THE INK": "Go to the Ink",
+  "CATHY'S GIRL": "Cathy's Gal",
+  "HUMOROUS GIRL": "Humorous Gal",
+  "Mr. Baileys (GB)": "Mister Baileys (GB)"
+ },
+ "parents": [
+  {
+   "horse": "Pin Up",
+   "year": 2012,
+   "sire": "Tapit",
+   "dam": "Cara Rafaela",
+   "why": "trust Equibase"
+  },
+  {
+   "horse": "Gigglin' Gal",
+   "year": 2010,
+   "dam": "Humorous Gal",
+   "why": "trust Equibase"
+  },
+  {
+   "horse": "Raucous",
+   "year": 2015,
+   "dam": "Open Water",
+   "why": "trust Equibase"
+  },
+  {
+   "horse": "Xtreme Lyra",
+   "year": 2014,
+   "dam": "Hen Escape",
+   "why": "trust Equibase"
+  },
+  {
+   "horse": "Hot Zone",
+   "year": 2015,
+   "dam": "Storybook (UAE)",
+   "why": "trust Equibase"
+  },
+  {
+   "horse": "Autumn",
+   "year": 2019,
+   "dam": "Samsational",
+   "why": "trust Equibase"
+  },
+  {
+   "horse": "Paynt by Number",
+   "year": 2019,
+   "dam": "Mays Treasuretrove",
+   "why": "trust Equibase"
+  },
+  {
+   "horse": "Mickey Shillelagh",
+   "year": 2021,
+   "dam": "Cowgirl Mally",
+   "why": "trust Equibase"
+  },
+  {
+   "horse": "Hollywood Royal",
+   "year": 2014,
+   "dam": "Clay's Rocket",
+   "why": "Equibase: Distorted Humor x Clay's Rocket"
+  },
+  {
+   "horse": "Fahamore",
+   "year": 1999,
+   "dam": "Cathy's Gal",
+   "why": "typo: all three sale lots say Cathy's Gal"
+  },
+  {
+   "horse": "Our Dani",
+   "year": 1993,
+   "sire": "Homebuilder",
+   "why": "typo: Homebuilder (1984) is the Equibase stallion; Housebuilder is a 2020 gelding"
+  },
+  {
+   "horse": "Dangerous Diva",
+   "year": 2005,
+   "dam": "Go to the Ink",
+   "why": "typo: Go to the Ink (1996) is in Equibase"
+  },
+  {
+   "horse": "Turbo Launch",
+   "year": 1985,
+   "dam": "David's Turn",
+   "why": "not verifiable; kept the hand-typed dam (sale says David's Tobin)"
+  },
+  {
+   "horse": "Seize the Day",
+   "year": 2017,
+   "sire": "Carpe Diem",
+   "dam": "Weekend Whim",
+   "why": "owner ruling 2026-11-23"
+  },
+  {
+   "horse": "Bourbiana",
+   "year": 2023,
+   "sire": "Candy Ride (ARG)",
+   "dam": "Rags Pauline",
+   "why": "owner ruling 2026-11-23"
+  }
+ ],
+ "unresolved": [
+  {
+   "horse": "Little Ruth",
+   "year": 2015,
+   "options": [
+    "Flat Out x Little Maryruth (Keeneland Breeding Stock 2015 hip 3539)",
+    "Shanghai Bobby x Little Maryruth (Keeneland January 2016 hip 1562)"
+   ],
+   "why": "owner ruling 2026-11-23: can't tell which sire is right (never raced, not in Equibase); keep both versions as separate horses"
+  },
+  {
+   "horse": "Twitchy",
+   "year": 2019,
+   "options": [
+    "Super Saver x Dynabunny (Keeneland November 2019 hip 3487)",
+    "Super Saver x Don't Tacha Me (Keeneland September 2020 hip 3323)"
+   ],
+   "why": "two different horses: a chestnut colt (Dynabunny) and a dark bay filly (Don't Tacha Me); kept apart"
+  }
+ ],
+ "wrong_name_lots": [
+  {
+   "_note": "Catalog put the wrong name on this lot; it is a different foal (other dam, colour, foaling date). Treated as an unnamed foal of its sire and dam."
+  },
+  {
+   "house": "Keeneland",
+   "sale_year": 2018,
+   "hip": 341,
+   "name": "Seize the Day",
+   "foal": "Carpe Diem x Renards Lapin, 2017 bay colt"
+  },
+  {
+   "house": "Keeneland",
+   "sale_year": 2023,
+   "hip": 606,
+   "name": "Bourbiana",
+   "foal": "Candy Ride (ARG) x Casey's Dreamin', 2023 dark bay filly foaled Feb 12"
+  }
+ ],
+ "unresolved_note": "Horses listed here are deliberately kept as separate pedigrees, one per sale version."
+}
