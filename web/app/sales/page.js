@@ -13,6 +13,7 @@ import {
 import PedigreeChart from "../../components/PedigreeChart";
 import FemaleFamily from "../../components/FemaleFamily";
 import ProjectedValue from "../../components/ProjectedValue";
+import ModelEstimate from "../../components/ModelEstimate";
 import VoiceNoteButton from "../../components/VoiceNoteButton";
 import MarkupLayer from "../../components/MarkupLayer";
 
@@ -1207,10 +1208,16 @@ function SalesPage() {
                   {jumpError ? <p className="error">{jumpError}</p> : null}
                 </div>
 
+                {mode === "past" ? (
+                  <ModelEstimate modelPrice={(ready && detail?.lot?.model_price) || current?.model_price} />
+                ) : null}
+
                 {(!ready || projectionPanels(detail, current).showValue || projectionPanels(detail, current).showPrice) ? (
                   <div className="panel" data-panel="projected-value" data-sec="overview">
                     <h4>MARKET PROJECTION</h4>
-                    {(!ready || projectionPanels(detail, current).showPrice) ? (
+                    {(!ready || projectionPanels(detail, current).showPrice)
+                      && !(mode === "past" && ((ready && detail?.lot?.model_price) || current?.model_price)) ? (
+                      // a past lot with a final-model estimate shows that instead (MODEL ESTIMATE panel)
                       <div className="pv-price" data-meta="projected-price">
                         <span className="pv-label">
                           Projected Price

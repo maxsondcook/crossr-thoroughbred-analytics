@@ -52,7 +52,8 @@ MIN_GROUP = 300  # fewest earlier-year lots for an age x tier range group; else 
 
 def frame(obs: bool) -> pd.DataFrame:
     """v3's inputs, with the consignor filled from the raw files (Keeneland) and the foaling date."""
-    cache = F.ART / ("v4_frame_obs.pkl" if obs else "v4_frame.pkl")
+    tail = "" if S.LAST_YEAR == 2025 else f"_{S.LAST_YEAR}"
+    cache = F.ART / ((f"v4_frame_obs{tail}.pkl") if obs else f"v4_frame{tail}.pkl")
     if cache.exists():
         s = pd.read_pickle(cache)
     else:

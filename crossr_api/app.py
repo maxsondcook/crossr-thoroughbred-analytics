@@ -57,6 +57,7 @@ RATE_LIMITS = {
     "/api/access/request": (5, 300),
     "/api/access/guest/redeem": (10, 300),
     "/api/auth/demo-login": (8, 300),
+    "/api/predict": (60, 60),
 }
 
 BLOCKED_PATH_BITS = (
@@ -941,6 +942,40 @@ def sales_lot_detail(lot_id: int, request: Request):
     title = catalog.get("title") or _lot_catalog_title(lot)
     payload.update(_workspace(lot, profiles(), catalog_title=title, catalog=catalog))
     return payload
+
+
+@app.get("/api/predict/status")
+def predict_status(request: Request):
+    """Which model the price predictions come from, and its held-out scores."""
+    if not _historical(request):
+        from crossr_core import demo_catalog
+
+        return {"available": True, "model": demo_catalog.DEMO_MODEL_PRICE["model"], "illustrative": True}
+    from crossr_core import price_predictions
+
+    return price_predictions.status()
+
+
+@app.get("/api/predict/sale-price")
+def predict_sale_price(
+    request: Request,
+    source_file: str = Query(..., min_length=1, max_length=200),
+    hip: str = Query(..., min_length=1, max_length=12, pattern=r"^\s*[0-9]{1,6}[A-Za-z]?\s*$"),
+):
+    """The final model's pre-sale prediction for one catalogued lot (catalog file + hip)."""
+    if not _historical(request):
+        from crossr_core import demo_catalog
+
+        lot = next((r for r in demo_catalog._past_lots() if r["hip"] == hip.strip().lstrip("0")), None)
+        if not lot:
+            _demo_miss()
+        return lot["model_price"]
+    from crossr_core import price_predictions
+
+    pred = price_predictions.for_lot(source_file, hip)
+    if pred is None:
+        raise HTTPException(status_code=404, detail="No prediction for that lot")
+    return pred
 
 
 @app.get("/api/sales/upcoming")

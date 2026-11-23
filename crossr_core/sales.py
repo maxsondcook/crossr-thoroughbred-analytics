@@ -6,13 +6,13 @@ sales_lots changes, so every query here runs as SQL instead of in Python.
 import re
 
 import sales_history
-from crossr_core import railway_db
+from crossr_core import price_predictions, railway_db
 
 LOT_SELECT = """
     SELECT l.id, l.hip, l.name, l.sex, l.sex_letter, l.sire, l.dam, l.damsire,
            l.color, l.consignor, l.purchaser, l.barn, l.foaled_location, l.birth_year,
            l.price_raw, l.price_num, l.is_rna, l.is_out, l.is_fasig,
-           c.year, c.title AS sale_title, c.month_index, l.catalog_id
+           c.year, c.title AS sale_title, c.month_index, l.catalog_id, c.source_file
     FROM sales_lot_index l
     JOIN sales_catalogs c ON c.id = l.catalog_id
 """
@@ -103,6 +103,8 @@ def _lot_from_row(row):
     d["is_fasig"] = bool(d.get("is_fasig"))
     d["year"] = str(d.get("year") or "")
     d["sale"] = d.get("sale_title") or d.get("sale") or ""
+    if "source_file" in d and "hip" in d:  # full lot rows (LOT_SELECT), not the stats rows
+        d["model_price"] = price_predictions.for_lot(d.pop("source_file"), d.get("hip"))
     return d
 
 

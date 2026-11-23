@@ -30,6 +30,7 @@ from features import c
 
 warnings.filterwarnings("ignore", category=RuntimeWarning)
 TRAIN, VALID, TEST = (2005, 2018), (2019, 2020), (2021, 2025)
+LAST_YEAR = 2025  # last sale year kept in the feature table; score_lots.py raises it to score this year's sales
 SHRINK = {"sire": 20, "dam": 2, "damsire": 20, "nick": 5}  # pseudo-lots pulling a family toward average
 
 
@@ -108,7 +109,7 @@ def add_family_effects(s: pd.DataFrame) -> pd.DataFrame:
     s["log_dam_n"] = np.log1p(s["dam_cnt"])
     s["log_damsire_n"] = np.log1p(s["damsire_cnt"])
     s["log_nick_n"] = np.log1p(s["nick_cnt"])
-    return s[s["sale_year"].between(2005, 2025) & s["sale_level"].notna()].reset_index(drop=True)
+    return s[s["sale_year"].between(2005, LAST_YEAR) & s["sale_level"].notna()].reset_index(drop=True)
 
 
 GB_X = ["log_fee", "fee_known", "fee_change", "filly", "weanling", "two_yo", "sale_level", "sale_rna_rate_last",

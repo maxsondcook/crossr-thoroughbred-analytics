@@ -775,7 +775,23 @@ def _past_lots() -> list[dict]:
         "type": "Yearling",
         "status": "sold",
         "synthetic": True,
+        "model_price": DEMO_MODEL_PRICE,
     }]
+
+
+# The layout of a final-model prediction (crossr_core/price_predictions.py), with invented
+# numbers: the real model only scores the private sale records.
+DEMO_MODEL_PRICE = {
+    "price": 150000.0,
+    "low_80": 70000.0,
+    "high_80": 320000.0,
+    "actual_price": 180000.0,
+    "sold": True,
+    "trained_through": 2024,
+    "model": "illustrative (synthetic demo)",
+    "illustrative": True,
+    "note": "Invented numbers that show the layout. The real model scores only the private sale records.",
+}
 
 
 def catalog_nav(catalog_id: int) -> dict | None:
