@@ -5,6 +5,7 @@ name plus foaling year, or name plus sire, never on name alone.
 """
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -14,6 +15,35 @@ import pandas as pd
 DATA = Path(__file__).resolve().parents[1] / "data"
 OUT = Path(__file__).resolve().parent / "out"
 OUT.mkdir(exist_ok=True)
+# Files built from collected sources (docs/data-provenance.md). With CROSSR_LICENSED_ONLY=1 every
+# read of one of them raises, so a model can only be fitted on licensed data: the sale results
+# (Keeneland, Fasig-Tipton, OBS), IFHA graded stakes, the Equibase Data Hub and hand-typed pedigrees.
+UNLICENSED = frozenset({
+    "stud_fees.csv",            # fee-source / sire-list
+    "stallion_rankings.csv",    # sire-list sire lists (AEI)
+    "race_horses.csv",          # Equibase profiles + catalog-PDF rows queued for Equibase lookup
+    "race_seasons.csv",         # Equibase
+    "race_starts.csv",          # Equibase
+    "breeding_seasons.csv",     # Jockey Club reports: not in the agreed licensed set
+    "pedigrees_not_manual.json",  # pedigree-source / Equibase / older compiles
+})
+
+
+class UnlicensedData(RuntimeError):
+    """Raised when licensed-only mode reads a file built from collected sources."""
+
+
+def licensed_only() -> bool:
+    return os.environ.get("CROSSR_LICENSED_ONLY") == "1"
+
+
+def read_csv(name: str, **kw) -> pd.DataFrame:
+    """Every model read of data/ goes through here, so licensed-only mode can't be bypassed."""
+    if licensed_only() and name in UNLICENSED:
+        raise UnlicensedData(f"{name} is built from collected data; not allowed with CROSSR_LICENSED_ONLY=1")
+    return pd.read_csv(DATA / name, **kw)
+
+
 pd.set_option("display.width", 200)
 pd.set_option("display.max_columns", 50)
 pd.set_option("display.float_format", lambda v: f"{v:,.4f}")
@@ -41,8 +71,12 @@ def money(v) -> float:
 
 
 def stud_fees() -> pd.DataFrame:
-    """One fee per (stallion, year), in USD."""
-    f = pd.read_csv(DATA / "stud_fees.csv")
+    """One fee per (stallion, year), in USD. Licensed-only mode has no fee source: no rows, so
+    every lot gets fee_known = 0."""
+    if licensed_only():
+        return pd.DataFrame({"stallion_n": pd.Series(dtype=str), "year": pd.Series(dtype="int64"),
+                             "fee": pd.Series(dtype=float)})
+    f = read_csv("stud_fees.csv")
     f["stallion_n"] = f["Stallion"].map(norm)
     f["year"] = pd.to_numeric(f["Year"], errors="coerce")
     f["fee"] = f["Stud Fee"].map(money)
@@ -52,7 +86,7 @@ def stud_fees() -> pd.DataFrame:
 
 def yearlings() -> pd.DataFrame:
     """Every yearling sold at auction (no RNAs, no outs), one row per sale."""
-    s = pd.read_csv(DATA / "sales_lots.csv", low_memory=False)
+    s = read_csv("sales_lots.csv", low_memory=False)
     s["sale_year"] = pd.to_numeric(s["catalog_year"], errors="coerce")
     s["birth_year"] = pd.to_numeric(s["birth_year"], errors="coerce")
     s["price"] = pd.to_numeric(s["price_num"], errors="coerce")
@@ -83,7 +117,7 @@ def yearlings() -> pd.DataFrame:
 
 def lifetime_aei() -> pd.DataFrame:
     """Each stallion's lifetime AEI from the leading-sires-by-AEI list, by list year."""
-    r = pd.read_csv(DATA / "stallion_rankings.csv", low_memory=False)
+    r = read_csv("stallion_rankings.csv", low_memory=False)
     r = r[r["list"] == "Lifetime AEI"].copy()
     r["aei"] = pd.to_numeric(r["aei"], errors="coerce")
     r["foals"] = pd.to_numeric(r["foals"], errors="coerce")
@@ -101,17 +135,17 @@ def aei_as_of(aei: pd.DataFrame) -> pd.DataFrame:
 
 def runners() -> pd.DataFrame:
     """Horses with an Equibase race record: career earnings, starts, graded wins."""
-    rh = pd.read_csv(DATA / "race_horses.csv", low_memory=False)
+    rh = read_csv("race_horses.csv", low_memory=False)
     rh = rh[rh["status"] == "ok"].copy()
     rh["name_n"] = rh["display_name"].fillna(rh["name_key"]).map(norm)
     rh["sire_n"] = rh["sire"].map(norm)
     rh["foal_year"] = pd.to_numeric(rh["foal_year"], errors="coerce")
-    rs = pd.read_csv(DATA / "race_seasons.csv", low_memory=False)
+    rs = read_csv("race_seasons.csv", low_memory=False)
     career = rs[rs["year"].astype(str) == "Career"][["horse_id", "starts", "firsts", "earnings"]]
     career = career.rename(columns={"horse_id": "id"})
     career["id"] = career["id"].astype(str)
     rh["id"] = rh["id"].astype(str)
-    st = pd.read_csv(DATA / "race_starts.csv", low_memory=False, usecols=["horse_id", "place", "grade"])
+    st = read_csv("race_starts.csv", low_memory=False, usecols=["horse_id", "place", "grade"])
     st["g"] = pd.to_numeric(st["grade"], errors="coerce")
     gw = st[(st["place"].astype(str) == "1") & st["g"].between(1, 3)].groupby("horse_id").size()
     out = rh.merge(career, on="id", how="left")

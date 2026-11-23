@@ -25,6 +25,7 @@ from __future__ import annotations
 import itertools
 import json
 import warnings
+from pathlib import Path
 
 import joblib
 import lightgbm as lgb
@@ -53,16 +54,37 @@ def cum_before(events: pd.DataFrame, key: str, lots: pd.DataFrame, name: str) ->
     return m.set_index("index")["cum"].reindex(lots.index).fillna(0).rename(name)
 
 
+PEDIGREE_BUILD = Path(__file__).resolve().parents[1] / "pedigree_build"
+
+
+def built_pedigrees() -> pd.DataFrame:
+    """Licensed pedigrees from scripts/pedigrees/build_pedigrees.py: the hand-typed trees and the
+    Equibase Data Hub horses (the sales_<year>.json files repeat the sale lots, read directly above).
+    Parents there are labelled 'NAME (YYYY)'; the year is dropped to match the catalog layout."""
+    rows = []
+    for f in ("manual.json", "equibase.json"):
+        for r in json.loads((PEDIGREE_BUILD / f).read_text())["pedigrees"]:
+            x = r["fields"]
+            rows.append((r["name"], r["year"], x["sire"], x["dam"], x["dam_sire"]))
+    p = pd.DataFrame(rows, columns=["name", "fy", "sire", "dam", "damsire"])
+    for col in ("sire", "dam", "damsire"):
+        p[col] = p[col].str.replace(r"\s*\(\d{4}\)\s*$", "", regex=True)
+    return p
+
+
 def pedigrees() -> pd.DataFrame:
     """Horse name + foaling year -> sire and dam keys, from catalog pedigrees only (sale catalogs
     and the catalog-built race_horses rows); no Equibase rows."""
-    s = pd.read_csv(c.DATA / "sales_lots.csv", low_memory=False, usecols=["name", "birth_year", "sire", "dam", "damsire"])
+    s = c.read_csv("sales_lots.csv", low_memory=False, usecols=["name", "birth_year", "sire", "dam", "damsire"])
     s = s[~s["name"].astype(str).str.contains(" x ", case=False)].rename(columns={"birth_year": "fy"})
-    rh = pd.read_csv(c.DATA / "race_horses.csv", low_memory=False,
-                     usecols=["display_name", "foal_year", "sire", "dam", "damsire", "equibase_refno", "profile_url"])
-    rh = rh[rh["profile_url"].isna() & rh["equibase_refno"].isna()]
-    rh = rh.rename(columns={"display_name": "name", "foal_year": "fy"})
-    p = pd.concat([s, rh[["name", "fy", "sire", "dam", "damsire"]]])
+    if c.licensed_only():
+        other = built_pedigrees()
+    else:
+        rh = c.read_csv("race_horses.csv", low_memory=False,
+                        usecols=["display_name", "foal_year", "sire", "dam", "damsire", "equibase_refno", "profile_url"])
+        rh = rh[rh["profile_url"].isna() & rh["equibase_refno"].isna()]
+        other = rh.rename(columns={"display_name": "name", "foal_year": "fy"})[["name", "fy", "sire", "dam", "damsire"]]
+    p = pd.concat([s, other])
     p["k"] = p["name"].map(c.norm)
     p["fy"] = pd.to_numeric(p["fy"], errors="coerce")
     p["sire_n"] = p["sire"].map(c.norm)
@@ -76,7 +98,7 @@ def graded_events() -> pd.DataFrame:
     bt_year  - first graded win or place (black type)     win_year - first graded win (GSW)
     g12_year - first G1 or G2 win                         g1_year  - first G1 win (G1W)
     mg1_year - second G1 win (multiple G1 winner, MG1W)"""
-    g = pd.read_csv(c.DATA / "graded_stakes.csv", low_memory=False,
+    g = c.read_csv("graded_stakes.csv", low_memory=False,
                     usecols=["Horse Name", "Foaling Year", "Year Foaled", "Place", "Grade", "Date (ISO)"])
     g["k"] = g["Horse Name"].map(c.norm)
     g["fy"] = pd.to_numeric(g["Foaling Year"].fillna(g["Year Foaled"]), errors="coerce")
@@ -185,7 +207,7 @@ def add_v3_inputs(s: pd.DataFrame) -> pd.DataFrame:
     s["dam_age"] = (s["birth_year"] - s["dam_fy"]).where(lambda a: a.between(3, 30))
     # fallback: years since her first foal in the full sale records, which start in 1999
     # (blank when her first recorded foal was born by 2000, as she may have been producing before)
-    allsales = pd.read_csv(c.DATA / "sales_lots.csv", low_memory=False, usecols=["dam", "damsire", "birth_year"])
+    allsales = c.read_csv("sales_lots.csv", low_memory=False, usecols=["dam", "damsire", "birth_year"])
     allsales["dam_key"] = allsales["dam"].map(c.norm) + "|" + allsales["damsire"].map(c.norm)
     first_foal = pd.to_numeric(allsales["birth_year"], errors="coerce").groupby(allsales["dam_key"]).min()
     ff = s["dam_key"].map(first_foal)
@@ -357,8 +379,9 @@ def main() -> None:
         "censored LightGBM": S.score(yt, gb2.predict(te_sold[GB_X]) + gb_shift),
         "v3 blend (saved)": S.score(yt, blend(te_sold), q10.predict(te_sold[GB_X]) - w_lo, q90.predict(te_sold[GB_X]) + w_hi),
     }
-    v2 = json.loads((F.ART / "price_stepup_results.json").read_text())["test_all_ages"]["blend (saved)"]
-    results["v2 step-up (for comparison)"] = v2
+    v2_path = F.ART / "price_stepup_results.json"  # absent in a licensed-only run (v2 isn't refitted there)
+    if v2_path.exists():
+        results["v2 step-up (for comparison)"] = json.loads(v2_path.read_text())["test_all_ages"]["blend (saved)"]
     print("\nHeld-out 2021-2025, sold lots, all ages:")
     print(pd.DataFrame(results).T.round(3).to_string())
 

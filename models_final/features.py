@@ -14,7 +14,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "model_walkthrough"))
 import common as c  # noqa: E402
 
-ART = HERE / "artifacts"
+# licensed-only runs keep their own caches, models and results, never mixed with the originals
+ART = HERE / ("artifacts_licensed" if c.licensed_only() else "artifacts")
 ART.mkdir(exist_ok=True)
 
 
@@ -28,12 +29,17 @@ def _earlier_mean(y: pd.DataFrame, key: str, name: str) -> pd.DataFrame:
 
 
 def sire_graded_winners_by_year() -> pd.DataFrame:
-    """For each sire and year Y: his distinct progeny with a graded win dated before 1 January of Y."""
-    rh = pd.read_csv(c.DATA / "race_horses.csv", low_memory=False, usecols=["id", "sire", "status"])
+    """For each sire and year Y: his distinct progeny with a graded win dated before 1 January of Y.
+    Built from Equibase race records, so licensed-only mode returns no rows (v3 uses the IFHA
+    count, sire_log_gsw_ifha, instead)."""
+    if c.licensed_only():
+        return pd.DataFrame({"sire_n": pd.Series(dtype=str), "sale_year": pd.Series(dtype="int64"),
+                             "sire_gsw": pd.Series(dtype="int64")})
+    rh = c.read_csv("race_horses.csv", low_memory=False, usecols=["id", "sire", "status"])
     rh = rh[rh["status"] == "ok"]
     rh["id"] = rh["id"].astype(str)
     rh["sire_n"] = rh["sire"].map(c.norm)
-    st = pd.read_csv(c.DATA / "race_starts.csv", low_memory=False, usecols=["horse_id", "race_date", "place", "grade"])
+    st = c.read_csv("race_starts.csv", low_memory=False, usecols=["horse_id", "race_date", "place", "grade"])
     st = st[(st["place"].astype(str) == "1") & pd.to_numeric(st["grade"], errors="coerce").between(1, 3)]
     st["horse_id"] = st["horse_id"].astype(str)
     st["year"] = pd.to_datetime(st["race_date"], errors="coerce").dt.year
