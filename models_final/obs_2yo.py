@@ -174,7 +174,8 @@ def lin_frame(d: pd.DataFrame, X: list[str]) -> pd.DataFrame:
     for col in e:
         if e[col].isna().any():
             e[col + "_na"] = e[col].isna().astype(int)
-            e[col] = e[col].fillna(0 if col.startswith(("ut_z", "prev")) else e[col].median())
+            fill = 0 if col.startswith(("ut_z", "prev")) else e[col].median()
+            e[col] = e[col].fillna(0 if pd.isna(fill) else fill)  # an all-missing input (no fees when licensed-only)
     for k in ("SPRING", "JUNE"):
         e[f"sale_{k}"] = (d["sale"] == k).astype(int)
     return e

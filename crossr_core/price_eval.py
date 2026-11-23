@@ -1,5 +1,5 @@
 """
-Evaluation for sale-price models (master prompt Phases 13 and 15.3-15.5). Method: docs/price-model.md.
+Evaluation for sale-price models (master prompt Phases 13 and 15.3-15.5). Method: docs/archive/price-model.md.
 
 All metrics are on log(price) unless named *_usd. Validation is by time: models are
 fit on older sales and scored on later ones (TimeSplit). Training-time only.

@@ -1,5 +1,5 @@
 """
-Sale-price modeling dataset and features (master prompt Phases 12 and 14). Method: docs/price-model.md.
+Sale-price modeling dataset and features (master prompt Phases 12 and 14). Method: docs/archive/price-model.md.
 
 One row per sale transaction (never one per horse). Every feature is computed as
 of the sale: only information dated before the sale year, except stud fees, which

@@ -15,7 +15,7 @@ import pandas as pd
 DATA = Path(__file__).resolve().parents[1] / "data"
 OUT = Path(__file__).resolve().parent / "out"
 OUT.mkdir(exist_ok=True)
-# Files built from collected sources (docs/data-provenance.md). With CROSSR_LICENSED_ONLY=1 every
+# Files built from collected sources (docs/archive/data-provenance.md). With CROSSR_LICENSED_ONLY=1 every
 # read of one of them raises, so a model can only be fitted on licensed data: the sale results
 # (Keeneland, Fasig-Tipton, OBS), IFHA graded stakes, the Equibase Data Hub and hand-typed pedigrees.
 UNLICENSED = frozenset({
