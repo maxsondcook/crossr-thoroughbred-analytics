@@ -186,9 +186,11 @@ def gbm():
 
 
 def main() -> None:
-    s = pd.read_pickle(F.ART / "v3_frame.pkl")
-    if "consignor_n" not in s:
-        raise SystemExit("v3_frame.pkl is missing; run rolling_price.py first")
+    # v3's frame, or its successor from rolling_price.py (the same inputs plus the raw-file fields)
+    path = next((F.ART / f for f in ("v3_frame.pkl", "v4_frame.pkl") if (F.ART / f).exists()), None)
+    if path is None:
+        raise SystemExit("no v3/v4 frame; run rolling_price.py first")
+    s = pd.read_pickle(path)
     d = add_inputs(obs_lots(), s)
     sold = d[(d["rna"] == 0) & (d["sale_year"] >= 2024)]
     print(f"OBS 2YO lots (in the ring) {len(d):,}; sold 2024-2026 {len(sold):,}; with a timed breeze "
