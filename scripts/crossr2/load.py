@@ -46,8 +46,9 @@ def connect() -> psycopg.Connection:
 
 def stage(conn: psycopg.Connection, folder: Path) -> None:
     conn.execute("DROP SCHEMA IF EXISTS stage CASCADE; CREATE SCHEMA stage")
-    files = sorted(folder.glob("*.csv"))
-    index = ROOT / "data/equibase_hub/index.csv"
+    files = sorted(p for p in folder.glob("*.csv") if p.name != "file_index.csv")
+    # the Data Hub file index; a test folder can bring its own as file_index.csv
+    index = folder / "file_index.csv" if (folder / "file_index.csv").exists() else ROOT / "data/equibase_hub/index.csv"
     for p in [*files, index]:
         name = "file_index" if p == index else p.stem
         with open(p, newline="") as f:
@@ -108,32 +109,36 @@ CHECKS = {
 }
 
 
+def build(conn: psycopg.Connection, folder: Path, rebuild: bool, keep_stage: bool) -> None:
+    """Rebuild (optionally), stage, transform and check, on an open connection."""
+    if rebuild:
+        print("rebuilding schemas", flush=True)
+        conn.execute("DROP SCHEMA IF EXISTS " + ", ".join(SCHEMAS) + " CASCADE")
+        conn.execute((ROOT / "db/crossr2_schema.sql").read_text())
+        conn.commit()
+    else:
+        n = conn.execute("SELECT count(*) FROM racing.race").fetchone()[0]
+        if n:
+            sys.exit(f"racing.race already has {n:,} rows; use --rebuild to start over")
+    print("staging", flush=True)
+    stage(conn, folder)
+    print("transforming", flush=True)
+    t0 = time.time()
+    conn.execute((ROOT / "db/crossr2_transform.sql").read_text())
+    conn.commit()
+    print(f"  done ({time.time() - t0:.0f}s)", flush=True)
+    if not keep_stage:
+        conn.execute("DROP SCHEMA stage CASCADE")
+        conn.commit()
+    conn.execute("ANALYZE")
+    conn.commit()
+    for label, sql in CHECKS.items():
+        print(f"{label}: {conn.execute(sql).fetchone()[0]}", flush=True)
+
+
 def main(folder: str, rebuild: bool, keep_stage: bool) -> None:
-    folder = Path(folder)
     with connect() as conn:
-        if rebuild:
-            print("rebuilding schemas", flush=True)
-            conn.execute("DROP SCHEMA IF EXISTS " + ", ".join(SCHEMAS) + " CASCADE")
-            conn.execute((ROOT / "db/crossr2_schema.sql").read_text())
-            conn.commit()
-        else:
-            n = conn.execute("SELECT count(*) FROM racing.race").fetchone()[0]
-            if n:
-                sys.exit(f"racing.race already has {n:,} rows; use --rebuild to start over")
-        print("staging", flush=True)
-        stage(conn, folder)
-        print("transforming", flush=True)
-        t0 = time.time()
-        conn.execute((ROOT / "db/crossr2_transform.sql").read_text())
-        conn.commit()
-        print(f"  done ({time.time() - t0:.0f}s)", flush=True)
-        if not keep_stage:
-            conn.execute("DROP SCHEMA stage CASCADE")
-            conn.commit()
-        conn.execute("ANALYZE")
-        conn.commit()
-        for label, sql in CHECKS.items():
-            print(f"{label}: {conn.execute(sql).fetchone()[0]}", flush=True)
+        build(conn, Path(folder), rebuild, keep_stage)
 
 
 if __name__ == "__main__":

@@ -47,12 +47,25 @@ from difflib import SequenceMatcher  # noqa: E402
 
 GENS = 6
 PRIORITY = {"R": 4, "M": 3, "E": 2, "S": 1}  # R = the owner's ruling in decisions.json
-DECISIONS = json.load(open(Path(__file__).with_name("decisions.json")))
-RENAME = {name_key(k): v for k, v in DECISIONS["renames"].items() if not k.startswith("_")}
-UNRESOLVED = {(name_key(u["horse"]), u["year"]) for u in DECISIONS["unresolved"]}
-WRONG_NAME = {(w["house"], w["sale_year"], w["hip"]) for w in DECISIONS.get("wrong_name_lots", []) if "hip" in w}
+DECISIONS_PATH = Path(__file__).with_name("decisions.json")
+# The owner's rulings. Empty until set_rulings() runs (main() loads decisions.json), so importing
+# this module reads no files and tests can pass in their own rulings.
+DECISIONS: dict = {"renames": {}, "unresolved": [], "wrong_name_lots": [], "parents": []}
+RENAME: dict[str, str] = {}
+UNRESOLVED: set[tuple] = set()
+WRONG_NAME: set[tuple] = set()
 UNKNOWN = re.compile(r"^(UNKNOWN|NOT\s*FOUND|N/?A|NONE|UNNAMED|UNK)\b", re.I)
 YEAR_IN = re.compile(r"\s*\((\d{4})\)\s*$")
+
+
+def set_rulings(decisions: dict) -> None:
+    """Install the owner's rulings: typo renames, unresolved same-name horses, lots catalogued
+    under the wrong name, and forced parents."""
+    global DECISIONS, RENAME, UNRESOLVED, WRONG_NAME
+    DECISIONS = {"renames": {}, "unresolved": [], "wrong_name_lots": [], "parents": [], **decisions}
+    RENAME = {name_key(k): v for k, v in DECISIONS["renames"].items() if not k.startswith("_")}
+    UNRESOLVED = {(name_key(u["horse"]), u["year"]) for u in DECISIONS["unresolved"]}
+    WRONG_NAME = {(w["house"], w["sale_year"], w["hip"]) for w in DECISIONS["wrong_name_lots"] if "hip" in w}
 
 
 def positions() -> list[str]:
@@ -225,8 +238,8 @@ class Graph:
 # ----------------------------------------------------------------------------- sources
 
 
-def load_manual(g: Graph) -> list[int]:
-    data = json.load(open(ROOT / "data/pedigrees_manual.json"))["pedigrees"]
+def load_manual(g: Graph, path: Path = ROOT / "data/pedigrees_manual.json") -> list[int]:
+    data = json.loads(Path(path).read_text())["pedigrees"]
     subjects = []
 
     def walk(node: dict, sex: str = "") -> int | None:
@@ -251,8 +264,9 @@ def load_manual(g: Graph) -> list[int]:
 SEX_OF = {"C": "M", "H": "M", "G": "M", "R": "M", "F": "F", "M": "F"}
 
 
-def load_equibase(g: Graph) -> list[int]:
-    rows = list(csv.DictReader(open(ROOT / "data/crossr2_stage/horse.csv")))
+def load_equibase(g: Graph, path: Path = ROOT / "data/crossr2_stage/horse.csv") -> list[int]:
+    with open(path, newline="") as f:
+        rows = list(csv.DictReader(f))
     for r in rows:
         year = to_int(r["year_of_birth"])
         i = g.find(r["name"], year)
@@ -267,9 +281,10 @@ def load_equibase(g: Graph) -> list[int]:
     return list(dict.fromkeys(g.reg.values()))
 
 
-def load_sales(g: Graph) -> dict[int, list[str]]:
+def load_sales(g: Graph, path: Path = ROOT / "data/crossr2_stage/lot.csv") -> dict[int, list[str]]:
     subjects: dict[int, list[str]] = defaultdict(list)
-    lots = sorted(csv.DictReader(open(ROOT / "data/crossr2_stage/lot.csv")), key=lambda r: r["year"])
+    with open(path, newline="") as f:
+        lots = sorted(csv.DictReader(f), key=lambda r: r["year"])
     for r in lots:
         year = to_int(r["year_of_birth"])
         dsire_name = clean(r["damsire_name"])
@@ -327,10 +342,12 @@ def load_sales(g: Graph) -> dict[int, list[str]]:
 
 def apply_rulings(g: Graph) -> int:
     """decisions.json 'parents': force the owner's chosen sire/dam and drop those conflicts."""
+    reg_nodes = set(g.reg.values())  # horses with an Equibase registration come first
+
     def pick(name: str, child_year: int | None) -> int | None:
         k, sx = name_key(name), sfx(name)
         c = [i for i in g.by_name.get(k, []) if sfx(g.name[i]) == sx]
-        c.sort(key=lambda i: (i not in g.reg_nodes, not g.year[i] or not child_year
+        c.sort(key=lambda i: (i not in reg_nodes, not g.year[i] or not child_year
                               or not 2 <= child_year - g.year[i] <= 30))
         return c[0] if c else None
 
@@ -378,13 +395,13 @@ def expand(g: Graph, i: int) -> tuple[list[int | None], str]:
 
 
 def main() -> None:
+    set_rulings(json.loads(DECISIONS_PATH.read_text()))
     g = Graph()
     manual = load_manual(g)
     print(f"hand-typed: {len(manual):,} pedigrees, {len(g.name):,} horses in them", flush=True)
     eq = load_equibase(g)
     print(f"equibase: {len(eq):,} horses; graph now {len(g.name):,}", flush=True)
     sales = load_sales(g)
-    g.reg_nodes = set(g.reg.values())
     print(f"owner's rulings changed {apply_rulings(g)} parent links", flush=True)
     print(f"sales: {len(sales):,} horses; graph now {len(g.name):,}", flush=True)
 
@@ -471,7 +488,7 @@ def main() -> None:
         "pedigrees": total, "by_file": {k: len(v) for k, v in sorted(groups.items())},
         "horses_in_graph": len(g.name), "autofilled_fields": autofilled_total,
         "pedigrees_by_filled_fields": {f"{k}-{k + 7}": v for k, v in sorted(filled_hist.items())},
-        "complete_63": filled_hist.get(56, 0) and complete,
+        "complete_63": complete,
         "parent_conflicts": len(g.conflicts), "spelling_variants": len(g.aliases),
         "same_name_horses_split": len(g.split), "either_or_parents_left_blank": len(g.dual),
         "same_dam_same_year_different_sire": len(g.same_dam_year), "gap_horses_ranked": len(ranking),
