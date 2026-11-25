@@ -122,7 +122,7 @@ CREATE TABLE racing.race (
     country               text NOT NULL,
     track_id              text NOT NULL,
     race_date             date NOT NULL,
-    race_number           smallint NOT NULL,
+    race_number           integer NOT NULL,        -- foreign PP lines carry race IDs here (up to 1.3M)
     day_evening           char(1) NOT NULL DEFAULT 'D',
     UNIQUE (country, track_id, race_date, race_number, day_evening),
 
@@ -279,7 +279,7 @@ CREATE TABLE racing.race_scratch (
     reason_text       text,                        -- chart REASON
     last_track_id     text,
     last_race_date    date,
-    last_race_number  smallint,
+    last_race_number  integer,
     last_finish       smallint,
     from_chart        boolean NOT NULL DEFAULT false,
     from_history      boolean NOT NULL DEFAULT false,

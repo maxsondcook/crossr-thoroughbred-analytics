@@ -35,7 +35,7 @@ UNION SELECT DISTINCT CASE WHEN source_path LIKE 'data/obs%' THEN 'obs'
 UNION SELECT 'ifha', 'data/graded_stakes.csv'
 UNION SELECT 'equibase_codebook', 'equibase_hub/reference/equibase_parameters.xlsx'
 ON CONFLICT (path) DO NOTHING;
-UPDATE ref.source_file f SET md5 = x.md5, bytes = x.bytes, original_name = x.original
+UPDATE ref.source_file f SET md5 = x.md5, bytes = CASE WHEN x.bytes ~ '^[0-9]+$' THEN x.bytes::bigint END, original_name = x.original
 FROM stage.file_index x WHERE f.path = x.path;
 
 -- ------------------------------------------------------------------ core.horse
@@ -148,7 +148,7 @@ SELECT DISTINCT ON (k.country, k.track_id, k.race_date, k.race_number, k.day_eve
     stage.b(coalesce(ch.sealed, p.sealed)),
     stage.b(p.off_turf),
     coalesce(ch.weather, p.weather),
-    stage.i(p.temperature),
+    CASE WHEN stage.i(p.temperature) BETWEEN -40 AND 130 THEN stage.i(p.temperature) END,  -- 8026 etc. are typos
     stage.i(coalesce(ch.wind_speed, p.wind_speed)),
     coalesce(ch.wind_direction, p.wind_direction),
     stage.i(coalesce(ch.rail_distance, p.rail_distance)),
@@ -170,7 +170,8 @@ FROM race_keys k
 LEFT JOIN stage.card_race c USING (country, track_id, race_date, race_number, day_evening)
 LEFT JOIN chart_race_k ch ON (ch.country, ch.track_id, ch.race_date, ch.race_number, ch.card_id)
                            = (k.country, k.track_id, k.race_date, k.race_number, k.day_evening)
-LEFT JOIN stage.pp_race p USING (country, track_id, race_date, race_number, day_evening)
+LEFT JOIN stage.pp_race p ON (p.country, p.track_id, p.race_date, p.race_number, p.day_evening)
+                           = (k.country, k.track_id, k.race_date, k.race_number, k.day_evening)
 LEFT JOIN LATERAL (SELECT * FROM stage.scratch_hist x
                    WHERE (x.country, x.track_id, x.race_date, x.race_number, x.day_evening)
                        = (k.country, k.track_id, k.race_date, k.race_number, k.day_evening) LIMIT 1) s ON true

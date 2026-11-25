@@ -1,7 +1,7 @@
 """Load the staging CSVs into the CROSSR v2 Postgres and build the final tables.
 
 Usage:
-    python -I scripts/crossr2/load.py data/crossr2_stage [--rebuild] [--keep-stage]
+    python -I scripts/crossr2/load.py data/crossr2_stage [--rebuild] [--keep-stage] [--skip-stage]
 
 Connection: $CROSSR2_DATABASE_URL, or (if unset) read from the Railway CLI for service
 Postgres via its public TCP proxy. Credentials are never printed.
@@ -30,10 +30,15 @@ SERVICE = "Postgres"
 SCHEMAS = ("ifha", "sales", "racing", "core", "ref")
 
 
+# TCP keepalives: the Railway proxy can drop a quiet or long-running connection
+KEEPALIVE = dict(keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=6)
+RETRIES = 3  # reconnect and redo a staging table this many times if the connection drops
+
+
 def connect() -> psycopg.Connection:
     url = os.environ.get("CROSSR2_DATABASE_URL")
     if url:
-        return psycopg.connect(url, connect_timeout=30)
+        return psycopg.connect(url, connect_timeout=30, **KEEPALIVE)
     run = lambda *a: subprocess.run([str(RAILWAY), *a], cwd=ROOT, capture_output=True, text=True,
                                     check=True).stdout
     v = json.loads(run("variables", "-s", SERVICE, "--json"))
@@ -41,30 +46,53 @@ def connect() -> psycopg.Connection:
                  if ".proxy.rlwy.net:" in line)
     host, port = proxy.rsplit(":", 1)
     return psycopg.connect(host=host, port=int(port), user=v["PGUSER"], password=v["PGPASSWORD"],
-                           dbname=v["PGDATABASE"], connect_timeout=30)
+                           dbname=v["PGDATABASE"], connect_timeout=30, **KEEPALIVE)
 
 
-def stage(conn: psycopg.Connection, folder: Path) -> None:
+def _stage_one(conn: psycopg.Connection, p: Path, name: str) -> None:
+    """(Re)create one staging table and COPY the CSV into it, in its own transaction."""
+    with open(p, newline="") as f:
+        header = next(csv.reader(f))
+    cols = ", ".join(f'"{c}" text' for c in header)
+    conn.execute(f'DROP TABLE IF EXISTS stage."{name}"')
+    conn.execute(f'CREATE UNLOGGED TABLE stage."{name}" ({cols})')
+    t0 = time.time()
+    with conn.cursor() as cur, open(p, "rb") as f:
+        with cur.copy(f'COPY stage."{name}" FROM STDIN WITH (FORMAT csv, HEADER true)') as cp:
+            while chunk := f.read(1 << 20):
+                cp.write(chunk)
+    if name == "file_index":
+        conn.execute("UPDATE stage.file_index SET path = 'equibase_hub/' || path")
+    n = conn.execute(f'SELECT count(*) FROM stage."{name}"').fetchone()[0]
+    conn.commit()
+    print(f"  stage.{name}: {n:,} rows ({time.time() - t0:.0f}s)", flush=True)
+
+
+def stage(conn: psycopg.Connection, folder: Path, reconnect=None) -> psycopg.Connection:
+    """Stage every CSV. If the connection drops and `reconnect` is given, reconnect and redo
+    that table (up to RETRIES times). Returns the connection in use at the end."""
     conn.execute("DROP SCHEMA IF EXISTS stage CASCADE; CREATE SCHEMA stage")
+    conn.commit()
     files = sorted(p for p in folder.glob("*.csv") if p.name != "file_index.csv")
     # the Data Hub file index; a test folder can bring its own as file_index.csv
     index = folder / "file_index.csv" if (folder / "file_index.csv").exists() else ROOT / "data/equibase_hub/index.csv"
     for p in [*files, index]:
         name = "file_index" if p == index else p.stem
-        with open(p, newline="") as f:
-            header = next(csv.reader(f))
-        cols = ", ".join(f'"{c}" text' for c in header)
-        conn.execute(f'CREATE UNLOGGED TABLE stage."{name}" ({cols})')
-        t0 = time.time()
-        with conn.cursor() as cur, open(p, "rb") as f:
-            with cur.copy(f'COPY stage."{name}" FROM STDIN WITH (FORMAT csv, HEADER true)') as cp:
-                while chunk := f.read(1 << 20):
-                    cp.write(chunk)
-        if name == "file_index":
-            conn.execute("UPDATE stage.file_index SET path = 'equibase_hub/' || path")
-        n = conn.execute(f'SELECT count(*) FROM stage."{name}"').fetchone()[0]
-        print(f"  stage.{name}: {n:,} rows ({time.time() - t0:.0f}s)", flush=True)
-        conn.commit()
+        for attempt in range(RETRIES + 1):
+            try:
+                _stage_one(conn, p, name)
+                break
+            except psycopg.OperationalError as e:
+                if reconnect is None or attempt == RETRIES:
+                    raise
+                print(f"  stage.{name}: connection lost ({str(e).strip()[:60]}); reconnecting "
+                      f"(retry {attempt + 1} of {RETRIES})", flush=True)
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                time.sleep(10 * (attempt + 1))
+                conn = reconnect()
     # indexes for the transform's joins
     for tbl, cols in (("card_race", "country, track_id, race_date, race_number, day_evening"),
                       ("pp_race", "country, track_id, race_date, race_number, day_evening"),
@@ -74,6 +102,7 @@ def stage(conn: psycopg.Connection, folder: Path) -> None:
         conn.execute(f"CREATE INDEX ON stage.{tbl} ({cols})")
     conn.execute("ANALYZE")
     conn.commit()
+    return conn
 
 
 CHECKS = {
@@ -109,8 +138,10 @@ CHECKS = {
 }
 
 
-def build(conn: psycopg.Connection, folder: Path, rebuild: bool, keep_stage: bool) -> None:
-    """Rebuild (optionally), stage, transform and check, on an open connection."""
+def build(conn: psycopg.Connection, folder: Path, rebuild: bool, keep_stage: bool, reconnect=None,
+          skip_stage: bool = False) -> None:
+    """Rebuild (optionally), stage, transform and check, on an open connection. `reconnect`
+    (a function returning a new connection) lets staging survive a dropped connection."""
     if rebuild:
         print("rebuilding schemas", flush=True)
         conn.execute("DROP SCHEMA IF EXISTS " + ", ".join(SCHEMAS) + " CASCADE")
@@ -121,7 +152,13 @@ def build(conn: psycopg.Connection, folder: Path, rebuild: bool, keep_stage: boo
         if n:
             sys.exit(f"racing.race already has {n:,} rows; use --rebuild to start over")
     print("staging", flush=True)
-    stage(conn, folder)
+    if skip_stage:  # reuse the staging tables a failed transform left behind
+        n = conn.execute("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'stage'").fetchone()[0]
+        if not n:
+            sys.exit("--skip-stage: there is no staging schema to reuse")
+        print(f"reusing {n} staging tables", flush=True)
+    else:
+        conn = stage(conn, folder, reconnect)
     print("transforming", flush=True)
     t0 = time.time()
     conn.execute((ROOT / "db/crossr2_transform.sql").read_text())
@@ -136,11 +173,14 @@ def build(conn: psycopg.Connection, folder: Path, rebuild: bool, keep_stage: boo
         print(f"{label}: {conn.execute(sql).fetchone()[0]}", flush=True)
 
 
-def main(folder: str, rebuild: bool, keep_stage: bool) -> None:
-    with connect() as conn:
-        build(conn, Path(folder), rebuild, keep_stage)
+def main(folder: str, rebuild: bool, keep_stage: bool, skip_stage: bool = False) -> None:
+    conn = connect()
+    try:
+        build(conn, Path(folder), rebuild, keep_stage, reconnect=connect, skip_stage=skip_stage)
+    finally:
+        conn.close()
 
 
 if __name__ == "__main__":
     a = sys.argv[1:]
-    main(a[0], "--rebuild" in a, "--keep-stage" in a)
+    main(a[0], "--rebuild" in a, "--keep-stage" in a, "--skip-stage" in a)
