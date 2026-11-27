@@ -127,3 +127,39 @@ def test_ifha_placing_linked_to_horse(db):
 
 def test_staging_schema_dropped(db):
     assert one(db, "SELECT count(*) FROM information_schema.schemata WHERE schema_name = 'stage'")[0] == 0
+
+
+# --- db/crossr2_app_layer.sql: the app's runtime tables built from v2 ---------------------------
+
+@pytest.fixture(scope="module")
+def app_layer(db):
+    from crossr_core import railway_db, sample_db
+
+    for table, cols in sample_db.TABLES.items():
+        db.execute(f'DROP TABLE IF EXISTS "{table}"')
+        for stmt in railway_db._text_table_sql(table, cols):
+            db.execute(stmt)
+    db.execute("CREATE TEMP TABLE app_sale_file (source_file_id int PRIMARY KEY, app_source_file text NOT NULL)")
+    db.execute("INSERT INTO app_sale_file SELECT source_file_id, 'app_' || path FROM ref.source_file")
+    db.execute((ROOT / "db/crossr2_app_layer.sql").read_text())
+    return db
+
+
+def test_app_sales_lots(app_layer):
+    rows = {r[0]: r[1:] for r in app_layer.execute(
+        "SELECT hip, name, source_file, is_rna, is_out, price_num FROM sales_lots")}
+    assert rows["0001"] == ("Named Foal", "app_sales_data/keeneland_test_2021.csv", "False", "False", "100000.0")
+    assert rows["0002"][0] == "Big Sire x Good Mare '21" and rows["0002"][2] == "True"
+    assert rows["0003"][3] == "True"
+
+
+def test_app_race_horses(app_layer):
+    rows = {r[0]: r[1:] for r in app_layer.execute(
+        "SELECT name_key, foal_year, sire, dam, status FROM race_horses")}
+    assert rows["NAMED FOAL"] == ("2020", "Big Sire", "Good Mare", "ok")
+    assert len(rows) == 4
+
+
+def test_app_graded_stakes(app_layer):
+    row = one(app_layer, 'SELECT "Horse Name", "Place", "Grade", "Date (ISO)", "Date" FROM graded_stakes')
+    assert row == ("Named Foal", "1", "G2", "2023-04-08", "8 April 2023")

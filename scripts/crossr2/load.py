@@ -35,18 +35,22 @@ KEEPALIVE = dict(keepalives=1, keepalives_idle=30, keepalives_interval=10, keepa
 RETRIES = 3  # reconnect and redo a staging table this many times if the connection drops
 
 
-def connect() -> psycopg.Connection:
-    url = os.environ.get("CROSSR2_DATABASE_URL")
-    if url:
-        return psycopg.connect(url, connect_timeout=30, **KEEPALIVE)
+def url() -> str:
+    """$CROSSR2_DATABASE_URL, else the v2 database's public URL read from the Railway CLI."""
+    found = os.environ.get("CROSSR2_DATABASE_URL")
+    if found:
+        return found
     run = lambda *a: subprocess.run([str(RAILWAY), *a], cwd=ROOT, capture_output=True, text=True,
                                     check=True).stdout
     v = json.loads(run("variables", "-s", SERVICE, "--json"))
     proxy = next(line.split()[0] for line in run("tcp-proxy", "list", "-s", SERVICE).splitlines()
                  if ".proxy.rlwy.net:" in line)
-    host, port = proxy.rsplit(":", 1)
-    return psycopg.connect(host=host, port=int(port), user=v["PGUSER"], password=v["PGPASSWORD"],
-                           dbname=v["PGDATABASE"], connect_timeout=30, **KEEPALIVE)
+    from urllib.parse import quote
+    return f"postgresql://{quote(v['PGUSER'])}:{quote(v['PGPASSWORD'], safe='')}@{proxy}/{v['PGDATABASE']}"
+
+
+def connect() -> psycopg.Connection:
+    return psycopg.connect(url(), connect_timeout=30, **KEEPALIVE)
 
 
 def _stage_one(conn: psycopg.Connection, p: Path, name: str) -> None:
