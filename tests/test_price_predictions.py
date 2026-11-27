@@ -132,3 +132,29 @@ def test_api_demo_gets_illustrative_numbers_only(client):
     r = client.get("/api/predict/sale-price", params={**LOT, "hip": "12"})
     assert r.status_code == 200 and r.json()["illustrative"] is True
     assert client.get("/api/predict/sale-price", params=LOT).status_code == 404  # no real lots for demo
+
+
+def test_falls_back_to_the_database_copy(tmp_path, monkeypatch):
+    """A deployed API has no file; it reads the bytes upload() stored."""
+    src = write(tmp_path)
+    data, meta = src.read_bytes(), json.loads((src.parent / "lot_predictions.meta.json").read_text())
+    monkeypatch.setenv("CROSSR_PREDICTIONS", str(tmp_path / "missing" / "lot_predictions.csv.gz"))
+    monkeypatch.setattr(pp, "_from_database", lambda: (data, meta))
+    pp.reset()
+    try:
+        assert pp.status()["available"] and pp.status()["source"] == "database"
+        assert pp.for_lot("Keeneland_September_Yearling(2023).csv", "201")["price"] == 180000
+    finally:
+        pp.reset()
+
+
+def test_no_file_and_no_database(tmp_path, monkeypatch):
+    monkeypatch.setenv("CROSSR_PREDICTIONS", str(tmp_path / "lot_predictions.csv.gz"))
+    monkeypatch.setattr(pp, "_from_database", lambda: None)
+    pp.reset()
+    try:
+        st = pp.status()
+        assert not st["available"] and "none in the database" in st["error"]
+        assert pp.for_lot("x.csv", "1") is None
+    finally:
+        pp.reset()
