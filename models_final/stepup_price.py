@@ -47,6 +47,8 @@ def auction_table(extra: pd.DataFrame | None = None) -> pd.DataFrame:
     rna = s["is_rna"].astype(str).isin(["1", "True"])
     out = s["is_out"].astype(str).isin(["1", "True"])
     s = s[s["age"].between(0, 2) & (s["price"] > 0) & ~out].copy()
+    # every lot left has a birth year; whole-number years again (a blank year elsewhere made them floats)
+    s[["sale_year", "birth_year", "age"]] = s[["sale_year", "birth_year", "age"]].astype(int)
     s["rna"] = rna.loc[s.index].astype(int)
     s = s.drop_duplicates(subset=["source_file", "hip", "name_key"])
     s["sire_n"] = s["sire"].map(c.norm)

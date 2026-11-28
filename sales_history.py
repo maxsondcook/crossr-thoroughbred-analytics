@@ -152,7 +152,9 @@ def load_and_process_csv(file_path: Path, gender_filter=None, sort_choice="3", h
 
                 raw_name = safe_str(row.get(name_key, "")).strip() if name_key else ""
                 
-                if not raw_name or is_fasig or re.match(r'^hip\s*\d+', raw_name.lower()):
+                # Unnamed horses (blank name, or "Hip 123") are called "SIRE x DAM 'yy". Fasig-Tipton
+                # leaves the name blank for unnamed foals and gives real names otherwise.
+                if not raw_name or re.match(r'^hip\s*\d+', raw_name.lower()):
                     short_yr = extracted_birth_year[-2:] if extracted_birth_year else ""
                     raw_name = f"{raw_sire} x {raw_dam} '{short_yr}".strip()
 

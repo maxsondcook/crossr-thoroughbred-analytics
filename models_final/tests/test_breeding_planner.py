@@ -104,8 +104,8 @@ def toy_data(seed: int = 0) -> BP.PlannerData:
 
 
 def plan(data=None, **kw):
-    args = dict(mare=MARE, target=40_000, max_inbreeding_pct=100.0, year=YEAR, sale=SALE, seed=1,
-                trials=2_000, min_lots=5, data=data or toy_data())
+    args = dict(mare=MARE, target=40_000, max_inbreeding_pct=100.0, year=YEAR, sale=SALE,
+                min_lots=5, data=data or toy_data())
     args.update(kw)
     return BP.plan(**args)
 
@@ -177,30 +177,40 @@ def test_surface_preference_keeps_sires_of_winners_on_that_surface():
     assert set(plan(surface="dirt")["stallion"]) == {"B"}  # C's dirt winner is from 2021, after YEAR
 
 
-# ------------------------------------------------------------------ simulation
-def test_same_seed_same_simulation():
-    colt, filly = (11.0, 10.0, 12.0), (10.8, 9.9, 11.7)
-    a = BP.simulate(colt, filly, target=50_000, trials=10_000, seed=7)
-    b = BP.simulate(colt, filly, target=50_000, trials=10_000, seed=7)
-    c = BP.simulate(colt, filly, target=50_000, trials=10_000, seed=8)
-    assert a == b
-    assert a != c
-
-
-def test_same_seed_same_plan():
-    pd.testing.assert_frame_equal(plan(seed=3), plan(seed=3))
-
-
-def test_simulation_matches_the_80_percent_range():
-    """With colt = filly, 10% of draws fall below the low end and 10% above the high end."""
+# ------------------------------------------------------------------ price summary (exact, no simulation)
+def test_summary_matches_the_80_percent_range():
+    """With colt = filly: 10% chance below the low end, 10% above the high end, median at the middle."""
     mid, lo, hi = 11.0, 10.2, 12.5
-    prices = BP.draw_prices((mid, lo, hi), (mid, lo, hi), trials=400_000, seed=0)
-    assert np.mean(prices < np.exp(lo)) == pytest.approx(0.10, abs=0.003)
-    assert np.mean(prices > np.exp(hi)) == pytest.approx(0.10, abs=0.003)
-    assert np.median(prices) == pytest.approx(np.exp(mid), rel=0.01)
-    s = BP.simulate((mid, lo, hi), (mid, lo, hi), target=np.exp(mid), trials=400_000, seed=0)
-    assert s["p_above_target"] == pytest.approx(0.5, abs=0.003)
-    assert s["p10_price"] == pytest.approx(np.exp(lo), rel=0.01)
+    foal = (mid, lo, hi)
+    assert BP.price_summary(foal, foal, np.exp(lo))["p_above_target"] == pytest.approx(0.90)
+    assert BP.price_summary(foal, foal, np.exp(hi))["p_above_target"] == pytest.approx(0.10)
+    s = BP.price_summary(foal, foal, np.exp(mid))
+    assert s["p_above_target"] == pytest.approx(0.5)
+    assert s["p10_price"] == pytest.approx(np.exp(lo))
+    assert s["median_price"] == pytest.approx(np.exp(mid))
+
+
+def test_colt_filly_chance_is_the_average_of_the_two():
+    colt, filly = (11.0, 10.0, 12.0), (10.5, 9.6, 11.4)
+    target = 60_000
+    both = BP.price_summary(colt, filly, target)["p_above_target"]
+    alone = [BP.price_summary(f, f, target)["p_above_target"] for f in (colt, filly)]
+    assert both == pytest.approx(sum(alone) / 2)
+
+
+def test_expected_price_formula_matches_integration():
+    """The closed-form expected price equals the average price integrated over the price shape."""
+    from scipy import integrate, stats
+
+    mid, lo, hi = 11.0, 10.2, 12.5
+    spread = lambda z: ((mid - lo) if z < 0 else (hi - mid)) / BP.Z90
+    exact = sum(integrate.quad(lambda z: np.exp(mid + spread(z) * z) * stats.norm.pdf(z), a, b)[0]
+                for a, b in ((-40, 0), (0, 40)))
+    assert BP.price_summary((mid, lo, hi), (mid, lo, hi), 1.0)["expected_price"] == pytest.approx(exact, rel=1e-9)
+
+
+def test_same_inputs_same_plan():
+    pd.testing.assert_frame_equal(plan(), plan())
 
 
 # ------------------------------------------------------------------ no leakage

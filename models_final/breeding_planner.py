@@ -11,8 +11,8 @@ Steps (OPTIMIZER.md explains each one):
    inbreeding limit (main.compute_inbreeding on the hypothetical foal's five-generation tree).
 3. Each hypothetical foal (stallion x mare) is priced by the final price model
    (predict.sale_price_rolling) as a yearling at a reference sale, once as a colt and once as a filly.
-4. Monte Carlo: TRIALS seeded draws per pairing from the model's 80% range give the expected
-   price, the 10th-percentile price and the chance of selling above the target.
+4. From the model's middle price and 80% range (colt and filly, 50/50), exact formulas give the
+   expected price, the 10th-percentile price and the chance of selling above the target.
 
 The no-leakage rule: planning for sale year Y uses only lots sold in years before Y.
 """
@@ -29,6 +29,8 @@ from typing import Callable
 
 import numpy as np
 import pandas as pd
+from scipy.optimize import brentq
+from scipy.stats import norm
 
 import features as F
 import obs_lots as OL
@@ -40,7 +42,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))  # main.py (compute_inbreeding) and hypomating_engine.py live there
 
 SALE = "KEENELAND SEPTEMBER YEARLING SALE"   # the reference sale every hypothetical foal is priced at
-TRIALS = 10_000
 MIN_LOTS = 10        # sold lots a stallion needs before his family premium means much
 RECENT_YEARS = 3     # price level: the median price of his foals born in the last three years
 Z90 = 1.2815515655446004  # standard normal 90th percentile: the 80% range is mid +- 1.28 sd
@@ -319,32 +320,39 @@ def inbreeding(sire_half: dict, dam_half: dict) -> tuple[float, int]:
     return float(report["coefficient_pct"]), len(sire_half) + len(dam_half)
 
 
-# ------------------------------------------------------------------ simulation
-def draw_prices(colt: tuple, filly: tuple, trials: int = TRIALS, seed: int = 0) -> np.ndarray:
-    """`trials` sale prices. Each draw is a colt or a filly (50/50); its log price comes from a
-    two-piece normal around the model's middle prediction, with each side's spread set so 10% of
-    draws fall below the low end of the 80% range and 10% above the high end.
-    colt / filly: (mid, lo, hi) on the log scale."""
-    rng = np.random.default_rng(seed)
-    is_filly = rng.random(trials) < 0.5
-    z = rng.standard_normal(trials)
-    mid, lo, hi = (np.where(is_filly, f, c_) for c_, f in zip(colt, filly))
-    spread = np.where(z < 0, mid - lo, hi - mid) / Z90
-    return np.exp(mid + z * spread)
+# ------------------------------------------------------------------ price summary
+def chance_below(log_x: float, mid: float, lo: float, hi: float) -> float:
+    """Chance one foal's price is below exp(log_x). Its log price is a normal curve around the model's
+    middle prediction, with a different spread on each side, set so 10% falls below the low end of
+    the 80% range and 10% above the high end."""
+    spread = (mid - lo) if log_x < mid else (hi - mid)
+    return float(norm.cdf((log_x - mid) * Z90 / spread))
 
 
-def simulate(colt: tuple, filly: tuple, target: float, trials: int = TRIALS, seed: int = 0) -> dict:
-    p = draw_prices(colt, filly, trials, seed)
-    return {"expected_price": float(p.mean()), "median_price": float(np.median(p)),
-            "p10_price": float(np.quantile(p, 0.10)), "p_above_target": float(np.mean(p > target))}
+def expected_price(mid: float, lo: float, hi: float) -> float:
+    """Average price over that shape (the lower and upper halves of the curve added together)."""
+    low, high = (mid - lo) / Z90, (hi - mid) / Z90
+    return float(np.exp(mid) * (np.exp(low ** 2 / 2) * norm.cdf(-low) + np.exp(high ** 2 / 2) * norm.cdf(high)))
+
+
+def price_summary(colt: tuple, filly: tuple, target: float) -> dict:
+    """The foal is a colt or a filly, 50/50. colt / filly: (mid, lo, hi) on the log scale."""
+    def below(log_x):
+        return (chance_below(log_x, *colt) + chance_below(log_x, *filly)) / 2
+
+    def price_at(q):  # the price with chance q of selling below it
+        return float(np.exp(brentq(lambda u: below(u) - q, min(colt[1], filly[1]) - 10, max(colt[2], filly[2]) + 10)))
+
+    return {"expected_price": (expected_price(*colt) + expected_price(*filly)) / 2, "median_price": price_at(0.5),
+            "p10_price": price_at(0.10), "p_above_target": 1 - below(np.log(target))}
 
 
 # ------------------------------------------------------------------ the planner
 def plan(mare: str, target: float, max_inbreeding_pct: float, year: int | None = None, sale: str = SALE,
          price_cap: float | None = None, surface: str | None = None, distance: str | None = None,
-         seed: int = 0, trials: int = TRIALS, min_lots: int = MIN_LOTS, data: PlannerData | None = None) -> pd.DataFrame:
+         min_lots: int = MIN_LOTS, data: PlannerData | None = None) -> pd.DataFrame:
     """Stallions for `mare` ("MARE NAME|HER SIRE", normalised) ranked by the chance the foal sells
-    above `target`, then by expected price. Every stallion is scored on the same seeded draws."""
+    above `target`, then by expected price."""
     data = data or load_data()
     year = year or data.default_year
     if mare not in data.dam_halves:
@@ -377,7 +385,7 @@ def plan(mare: str, target: float, max_inbreeding_pct: float, year: int | None =
     fil = data.predict(foal_inputs(pairs, year, data, sale, filly=1))
     rows = []
     for i, s in enumerate(chosen.index):
-        sim = simulate(tuple(colt.iloc[i]), tuple(fil.iloc[i]), target, trials, seed)
+        sim = price_summary(tuple(colt.iloc[i]), tuple(fil.iloc[i]), target)
         rows.append({"stallion": s, **chosen.loc[s, ["recent_median_price", "lots", "inbreeding_pct",
                                                       "ancestors_known"]].to_dict(), **sim})
     cols = ["stallion", "recent_median_price", "lots", "inbreeding_pct", "ancestors_known", "expected_price",
@@ -385,7 +393,7 @@ def plan(mare: str, target: float, max_inbreeding_pct: float, year: int | None =
     out = pd.DataFrame(rows, columns=cols).sort_values(["p_above_target", "expected_price", "stallion"],
                                                        ascending=[False, False, True]).reset_index(drop=True)
     out.insert(0, "rank", range(1, len(out) + 1))
-    out.attrs.update(removed=removed, year=year, sale=sale, target=target, seed=seed, trials=trials)
+    out.attrs.update(removed=removed, year=year, sale=sale, target=target)
     return out
 
 
@@ -399,12 +407,11 @@ def main(argv=None) -> None:
     ap.add_argument("--surface", choices=["dirt", "turf"])
     ap.add_argument("--distance", choices=["sprint", "route"])
     ap.add_argument("--sale", default=SALE)
-    ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--top", type=int, default=20)
     a = ap.parse_args(argv)
     mare = f"{c.norm(a.mare)}|{c.norm(a.mare_sire)}"
     res = plan(mare, a.target, a.max_inbreeding, sale=a.sale, price_cap=a.price_cap, surface=a.surface,
-               distance=a.distance, seed=a.seed)
+               distance=a.distance)
     print(f"{mare.replace('|', ' (by ')}), sale year {res.attrs['year']} at {res.attrs['sale']}; "
           f"target ${a.target:,.0f}; removed: {res.attrs['removed']}")
     show = res.head(a.top).copy()
