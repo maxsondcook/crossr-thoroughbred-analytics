@@ -1,4 +1,4 @@
-"""Shared loaders for the model walkthrough (see WALKTHROUGH.md).
+"""Shared data loaders for the models (name matching and the licensed-only guard).
 
 Reads the local data snapshot in ../data/ (not on GitHub). Every horse is matched on
 name plus foaling year, or name plus sire, never on name alone.
@@ -15,23 +15,23 @@ import pandas as pd
 DATA = Path(__file__).resolve().parents[1] / "data"
 OUT = Path(__file__).resolve().parent / "out"
 OUT.mkdir(exist_ok=True)
-# Files built from collected sources (docs/archive/data-provenance.md). With CROSSR_LICENSED_ONLY=1 every
+# Files built from sources outside the licensed set. With CROSSR_LICENSED_ONLY=1 every
 # read of one of them raises, so a model can only be fitted on licensed data: the sale results
 # (Keeneland, Fasig-Tipton, OBS), IFHA graded stakes, the Equibase Data Hub, hand-typed pedigrees and
 # The Jockey Club's Report of Mares Bred / Live Foal Statistics (breeding_seasons.csv; allowed by the
 # owner on 2026-11-27).
 UNLICENSED = frozenset({
-    "stud_fees.csv",            # fee-source / sire-list
-    "stallion_rankings.csv",    # sire-list sire lists (AEI)
+    "stud_fees.csv",
+    "stallion_rankings.csv",    # sire lists (AEI)
     "race_horses.csv",          # Equibase profiles + catalog-PDF rows queued for Equibase lookup
     "race_seasons.csv",         # Equibase
     "race_starts.csv",          # Equibase
-    "pedigrees_not_manual.json",  # pedigree-source / Equibase / older compiles
+    "pedigrees_not_manual.json",  # pedigrees not typed by hand
 })
 
 
 class UnlicensedData(RuntimeError):
-    """Raised when licensed-only mode reads a file built from collected sources."""
+    """Raised when licensed-only mode reads a file from outside the licensed sources."""
 
 
 def licensed_only() -> bool:
@@ -41,7 +41,7 @@ def licensed_only() -> bool:
 def read_csv(name: str, **kw) -> pd.DataFrame:
     """Every model read of data/ goes through here, so licensed-only mode can't be bypassed."""
     if licensed_only() and name in UNLICENSED:
-        raise UnlicensedData(f"{name} is built from collected data; not allowed with CROSSR_LICENSED_ONLY=1")
+        raise UnlicensedData(f"{name} isn't from a licensed source; not allowed with CROSSR_LICENSED_ONLY=1")
     return pd.read_csv(DATA / name, **kw)
 
 

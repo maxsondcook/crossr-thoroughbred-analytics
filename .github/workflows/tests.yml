@@ -1,5 +1,6 @@
 # Unit tests, the no-peeking (leakage) and licensed-only tests, and the v2 loader test against a
-# throwaway Postgres. None of them needs the private data.
+# throwaway Postgres, plus a lint step and a production build of the web app. None of them needs
+# the private data; the end-to-end tests skip without one.
 name: tests
 
 on:
@@ -36,9 +37,31 @@ jobs:
           cache-dependency-path: |
             requirements.txt
             requirements-model.txt
+            requirements-dev.txt
       - name: Install
-        run: pip install -r requirements.txt -r requirements-model.txt
+        run: pip install -r requirements.txt -r requirements-model.txt -r requirements-dev.txt
+      - name: Lint (unused code, syntax errors)
+        run: ruff check --select F,E9 .
       - name: Unit tests (incl. the v2 loader against Postgres)
-        run: python -m pytest tests --ignore=tests/e2e --ignore=tests/nightly -q -rs
+        run: python -m pytest tests -q -rs  # tests/e2e skip themselves without a test database
       - name: Model tests (leakage, licensed-only, scoring)
         run: python -m pytest models_final/tests -q
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install (exact versions from the lock file)
+        run: npm ci
+      - name: Known vulnerabilities in runtime dependencies
+        run: npm audit --omit=dev --audit-level=high
+      - name: Production build
+        run: npm run build

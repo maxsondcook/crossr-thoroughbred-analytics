@@ -1,0 +1,19 @@
+.git
+web/node_modules
+web/.next
+**/__pycache__
+*.pyc
+.mypy_cache
+.pytest_cache
+.env
+# All data lives in Postgres (loaded by scripts/crossr2/); keep every data file out of the
+# image so the API cannot read one by accident.
+data/
+placeholderdatabase/
+*.csv
+*.db
+*.db-wal
+*.db-shm
+*.pkl
+*.joblib
+**/cache/

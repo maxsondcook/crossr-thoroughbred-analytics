@@ -17,7 +17,7 @@ import csv
 import json
 import re
 import sys
-from collections import Counter, defaultdict
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
@@ -214,7 +214,9 @@ BREEZE_COLS = ["house", "title", "year", "hip", "distance_text", "distance_furlo
                "expected_date", "set_number", "group_number", "is_bullet"]
 
 
-def kf_sales(root: Path):
+def kf_sales(root: Path, only: set[str] | None = None):
+    """Keeneland and Fasig-Tipton sales and lots. `only`: just these source files (the monthly
+    import adds new sales without re-extracting everything)."""
     raw_dir = root / "sales_data"
     raw_files = {p.name: p for p in raw_dir.glob("*.csv")}
     raw_cache, coverage = {}, Counter()
@@ -224,6 +226,8 @@ def kf_sales(root: Path):
         house = "Keeneland" if r["catalog_title"].lower().startswith("keeneland") else "Fasig-Tipton"
         title, yr = clean_title(r["catalog_title"]), r["catalog_year"]
         sf = r["source_file"]
+        if only is not None and sf not in only:
+            continue
         if sf not in raw_cache:
             p = raw_files.get(sf) or next((v for k, v in raw_files.items() if k.lower() == sf.lower()), None)
             raw_cache[sf], cov = read_raw(p) if p else ({}, Counter())
@@ -270,6 +274,8 @@ def kf_sales(root: Path):
                      raw.get("virtual_inspection", ""), "sales_data/" + sf])
     print("raw-file columns found (files):", dict(coverage), flush=True)
     print("sales_lots files with no raw file:", sorted(missing_raw), flush=True)
+    if only is not None:
+        return sales, lots
     print("raw files not in sales_lots:", sorted(set(raw_files) - set(raw_cache)
                                                   - {k for k in raw_files if k.lower() in {s.lower() for s in raw_cache}}),
           flush=True)

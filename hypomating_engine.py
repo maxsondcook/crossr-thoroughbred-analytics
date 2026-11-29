@@ -1,8 +1,7 @@
 import datetime
-import sys
 import copy
 import re
-import main
+import pedigree_utils
 import hypofoals_manager
 import placeholder_store
 from graded_stakes import graded_level, is_black_type, load_stakes_data
@@ -200,7 +199,7 @@ SEX_MAP = {
 
 # SIRE_PARENTS keyed by cleaned name ("harlan's holiday" -> "HARLANS HOLIDAY"), the form every
 # lookup uses. Matching the raw keys directly missed every name with an apostrophe or capitals.
-# Built on first use: main imports this module before defining clean_horse_name.
+# Built on first use: pedigree_utils imports this module before defining clean_horse_name.
 _SIRE_MAPS = None
 
 
@@ -208,7 +207,7 @@ def _sire_maps():
     """(cleaned son -> cleaned sire, cleaned name -> name as written in SIRE_PARENTS)."""
     global _SIRE_MAPS
     if _SIRE_MAPS is None:
-        clean = main.clean_horse_name
+        clean = pedigree_utils.clean_horse_name
         _SIRE_MAPS = (
             {clean(son): clean(sire) for son, sire in SIRE_PARENTS.items()},
             {clean(name): name for pair in SIRE_PARENTS.items() for name in pair},
@@ -224,12 +223,12 @@ def get_sire_line_ancestry(horse_name, node=None):
     hand-kept SIRE_PARENTS map past the tree's top.
     """
     ancestry = []
-    own = main.pedigree_tree(horse_name)
+    own = pedigree_utils.pedigree_tree(horse_name)
     if not (isinstance(own, dict) and own.get("Sire")) and isinstance(node, dict) and node.get("Sire"):
         own = node
     node = own or {"Horse": horse_name}
     while isinstance(node, dict) and node.get("Horse"):
-        clean = main.clean_horse_name(node["Horse"])
+        clean = pedigree_utils.clean_horse_name(node["Horse"])
         if not clean or "UNKNOWN" in clean or clean in ancestry:
             break
         ancestry.append(clean)
@@ -237,7 +236,7 @@ def get_sire_line_ancestry(horse_name, node=None):
         if isinstance(node, str):
             node = {"Horse": node}
     parents, _ = _sire_maps()
-    current = ancestry[-1] if ancestry else main.clean_horse_name(horse_name)
+    current = ancestry[-1] if ancestry else pedigree_utils.clean_horse_name(horse_name)
     if not ancestry and current:
         ancestry.append(current)
     while current in parents:
@@ -253,7 +252,7 @@ def find_lineage_relatives(stallion_clean):
     and all generations of deep sons/descendants (names as written in SIRE_PARENTS).
     """
     parents, raw_names = _sire_maps()
-    target = main.clean_horse_name(stallion_clean)
+    target = pedigree_utils.clean_horse_name(stallion_clean)
     relatives = set()
 
     # 1. Find the immediate Sire
@@ -344,7 +343,7 @@ def winner_parents(pedigree_db, summaries):
         return parents
     parents = {}
     for h_name in summaries:
-        clean_h = main.clean_horse_name(h_name)
+        clean_h = pedigree_utils.clean_horse_name(h_name)
         if not clean_h or clean_h not in pedigree_db:
             continue
         ped = pedigree_db[clean_h] or {}
@@ -442,7 +441,7 @@ def _build_horse_summaries(records):
 def _collect_ancestors(node, depth, gathered, max_generation):
     if not node or not isinstance(node, dict) or depth > max_generation:
         return
-    name = main.clean_horse_name(node.get("Horse", ""))
+    name = pedigree_utils.clean_horse_name(node.get("Horse", ""))
     if name and "unknown" not in name:
         gathered.add(name)
     _collect_ancestors(node.get("Sire"), depth + 1, gathered, max_generation)
@@ -481,7 +480,7 @@ def _rank_by_name():
     if _RANK_BY_NAME is None:
         _RANK_BY_NAME = {}
         for idx, r_name in enumerate(RAW_RANKING_ORDER, 1):
-            _RANK_BY_NAME.setdefault(main.clean_horse_name(r_name), str(idx))
+            _RANK_BY_NAME.setdefault(pedigree_utils.clean_horse_name(r_name), str(idx))
     return _RANK_BY_NAME
 
 
@@ -496,35 +495,27 @@ def _profiles_by_name(all_profiles):
     if book_id != id(all_profiles) or size != len(all_profiles):
         index = {}
         for k, v in all_profiles.items():
-            index.setdefault(main.clean_horse_name(k), v)
+            index.setdefault(pedigree_utils.clean_horse_name(k), v)
         _PROFILE_INDEX = (id(all_profiles), len(all_profiles), index)
     return index
 
 
 def get_profile_meta(name, all_profiles):
-    clean_name = main.clean_horse_name(name)
+    clean_name = pedigree_utils.clean_horse_name(name)
     rank_val = _rank_by_name().get(clean_name, "N/A")
     profile = _profiles_by_name(all_profiles).get(clean_name, {})
 
-    raw_fee = profile.get("Stud Fee", 0)
-    try:
-        fee_num = int(str(raw_fee).replace(",", "").replace("$", ""))
-        fee_str = profile.get("Stud Fee Display") or f"${fee_num:,.0f}"
-    except ValueError:
-        fee_num = 0
-        fee_str = "$0" if not raw_fee else str(raw_fee)
-        
     has_progeny = profile.get("HasProgeny", profile.get("Has Progeny", True))
     
     # SIMPLIFICATION RULE: Check if horse is in profiles AND status is not pensioned
     is_pensioned = str(profile.get("Status", "")).strip().lower() == "pensioned"
-    # Only suggest stallions standing now: a published fee and a recent stud season.
-    # Dead or retired sires keep "active" status but lose their fee / latest season.
+    # Stood at stud = bred mares this season or last (Jockey Club mares-bred report).
+    this_year = datetime.date.today().year
     try:
-        duty_year = int(str(profile.get("Latest Season") or profile.get("Stud Duty Year") or "").strip()[:4])
-    except ValueError:
-        duty_year = None
-    is_standing = fee_num > 0 and (duty_year is None or duty_year >= datetime.date.today().year - 1)
+        bred_year = int(profile.get("Latest Bred Season") or 0)
+    except (TypeError, ValueError):
+        bred_year = 0
+    is_standing = bred_year >= this_year - 1
     # Suggestions only use stallions standing in North America for now (user's call).
     from crossr_core.identity import stands_in_north_america
 
@@ -534,74 +525,64 @@ def get_profile_meta(name, all_profiles):
     is_active = (len(profile) > 0) and not is_pensioned and not is_dead_or_retired and is_standing \
         and stands_in_north_america(profile)
 
-    return {"rank": rank_val, "fee_str": fee_str, "fee_num": fee_num, "has_progeny": has_progeny, "is_active": is_active}
+    return {"rank": rank_val, "has_progeny": has_progeny, "is_active": is_active}
 
-def sort_ancestor_list(ancestor_names, all_profiles, budget_filter=None):
+
+def sort_ancestor_list(ancestor_names, all_profiles):
+    """Active stallions among these names, best-ranked first."""
     meta_list = []
     for name in ancestor_names:
         meta = get_profile_meta(name, all_profiles)
         if meta["is_active"]:
-            if budget_filter is not None and meta["fee_num"] > budget_filter:
-                continue
             meta_list.append((name, meta))
-        
+
     def sorting_key(item):
         name, m = item
         try:
             r_val = float(m["rank"])
         except (ValueError, TypeError):
             r_val = float('inf')
-        f_val = m["fee_num"]
-        return (r_val, -f_val, name)
-        
+        return (r_val, name)
+
     meta_list.sort(key=sorting_key)
     return [item[0] for item in meta_list]
 
 _LINEAGE_CACHE = {}
 
 
-def has_lineage_options(stallion_name, all_profiles, budget_filter=None):
+def has_lineage_options(stallion_name, all_profiles):
     """Checks if a stallion actually has ancestors, sibling sires, or descendants available.
 
-    Cached per (stallion, budget) for the stud book in use.
+    Cached per stallion for the stud book in use.
     """
-    st_clean = main.clean_horse_name(stallion_name)
-    key = (st_clean, budget_filter, id(all_profiles), len(all_profiles))
+    st_clean = pedigree_utils.clean_horse_name(stallion_name)
+    key = (st_clean, id(all_profiles), len(all_profiles))
     if key not in _LINEAGE_CACHE:
         if len(_LINEAGE_CACHE) > 20000:
             _LINEAGE_CACHE.clear()
-        _LINEAGE_CACHE[key] = _has_lineage_options(st_clean, all_profiles, budget_filter)
+        _LINEAGE_CACHE[key] = bool(sort_ancestor_list(find_lineage_relatives(st_clean), all_profiles))
     return _LINEAGE_CACHE[key]
-
-
-def _has_lineage_options(st_clean, all_profiles, budget_filter=None):
-    lineage_options = find_lineage_relatives(st_clean)
-    
-    if sort_ancestor_list(lineage_options, all_profiles, budget_filter):
-        return True
-        
-    return False
 
 def _is_this_mare(dam_label, clean_mare, mare_year):
     """Dam label names this mare: same name and, when both carry one, the same foaling year
     (Stage Magic (2007) and Stage Magic (2015) are different mares)."""
-    if main.clean_horse_name(dam_label) != clean_mare:
+    if pedigree_utils.clean_horse_name(dam_label) != clean_mare:
         return False
-    dam_year = main.foaling_year(dam_label)
+    dam_year = pedigree_utils.foaling_year(dam_label)
     return not (mare_year and dam_year and dam_year != mare_year)
 
 
 def lookup_mare_pedigree(pedigree_db, mare_name):
     """Find a broodmare pedigree by cleaned or uppercase name. Returns (tree, matched_key) or (None, None)."""
-    hit = main.lookup_pedigree(mare_name, pedigree_db)
+    hit = pedigree_utils.lookup_pedigree(mare_name, pedigree_db)
     if hit["ambiguous"] or not hit["tree"]:
         return None, None
     return copy.deepcopy(hit["tree"]), hit["key"]
 
 
-def suggest_matings(pedigree_db, all_profiles, mare_name, surface_pref="neither", min_fee=None, max_fee=None):
+def suggest_matings(pedigree_db, all_profiles, mare_name, surface_pref="neither"):
     """Non-interactive stallion suggestions for a broodmare already in the pedigree database."""
-    hit = main.lookup_pedigree(mare_name, pedigree_db)
+    hit = pedigree_utils.lookup_pedigree(mare_name, pedigree_db)
     if hit["ambiguous"]:
         return {"error": "ambiguous_year", "mare": hit["clean_name"], "years": hit["years"]}
     mare_pedigree, matched_key = lookup_mare_pedigree(pedigree_db, mare_name)
@@ -609,14 +590,13 @@ def suggest_matings(pedigree_db, all_profiles, mare_name, surface_pref="neither"
         return {"error": "not_found", "mare": mare_name}
 
     mare_display = mare_pedigree.get("Horse", mare_name)
-    clean_mare = main.clean_horse_name(matched_key or mare_name)
-    mare_year = main.foaling_year(matched_key or "") or main.foaling_year(mare_pedigree.get("Horse", ""))
+    clean_mare = pedigree_utils.clean_horse_name(matched_key or mare_name)
+    mare_year = pedigree_utils.foaling_year(matched_key or "") or pedigree_utils.foaling_year(mare_pedigree.get("Horse", ""))
     mating_damsire = get_mare_sire_from_pedigree(mare_pedigree)
-    clean_display_damsire = main._COLOR_SUFFIX.sub('', re.sub(r'\s*\(\d{4}\)', '', mating_damsire)).strip()
+    clean_display_damsire = pedigree_utils._COLOR_SUFFIX.sub('', re.sub(r'\s*\(\d{4}\)', '', mating_damsire)).strip()
     clean_display_mare = re.sub(r'\s*\(\d{4}\)', '', mare_display).strip()
 
     surface = (surface_pref or "neither").strip().lower()
-    fee_cap = sys.maxsize if max_fee is None else int(max_fee)
 
     raw_records = load_stakes_data()
     if surface in ["dirt", "turf"]:
@@ -631,13 +611,13 @@ def suggest_matings(pedigree_db, all_profiles, mare_name, surface_pref="neither"
 
     parents = winner_parents(pedigree_db, horse_summaries)
     for h_name, h in horse_summaries.items():
-        clean_h = main.clean_horse_name(h_name)
+        clean_h = pedigree_utils.clean_horse_name(h_name)
         if clean_h in parents:
             sire_name, dam_name, _ = parents[clean_h]
             if _is_this_mare(dam_name, clean_mare, mare_year):
                 direct_progeny_clean_names.add(clean_h)
                 sire_name = sire_name or "Unknown Stallion"
-                clean_sire = main.clean_horse_name(sire_name)
+                clean_sire = pedigree_utils.clean_horse_name(sire_name)
                 clean_display_sire = re.sub(r'\s*\(\d{4}\)', '', sire_name).strip()
                 proven_cross_sires[clean_sire] = {
                     "foal_name": h_name,
@@ -663,16 +643,7 @@ def suggest_matings(pedigree_db, all_profiles, mare_name, surface_pref="neither"
         meta_check = get_profile_meta(st_name, all_profiles)
         if not meta_check["is_active"]:
             continue
-        st_fee = p_data.get("Stud Fee", 0)
-        try:
-            fee_val = int(str(st_fee).replace(",", "").replace("$", ""))
-        except ValueError:
-            fee_val = 0
-        if min_fee is not None and fee_val < int(min_fee):
-            continue
-        if fee_cap != sys.maxsize and fee_val > fee_cap:
-            continue
-        clean_st = main.clean_horse_name(st_name)
+        clean_st = pedigree_utils.clean_horse_name(st_name)
         st_pedigree = pedigree_db.get(clean_st, {"Horse": st_name})
         if check_inbreeding_failsafe(st_pedigree, mare_pedigree, max_generation=3):
             continue
@@ -687,12 +658,12 @@ def suggest_matings(pedigree_db, all_profiles, mare_name, surface_pref="neither"
 
     status_weights = {"MG1W": 500, "G1W": 400, "MGSW": 300, "G2W": 250, "G3W": 200, "MSW": 150, "SW": 100}
     for h_name, h in horse_summaries.items():
-        clean_h = main.clean_horse_name(h_name)
+        clean_h = pedigree_utils.clean_horse_name(h_name)
         if clean_h in direct_progeny_clean_names:
             continue
         h_sire, h_dam, h_damsire = parents.get(clean_h, ("", "", ""))
-        if h_damsire and main.clean_horse_name(h_damsire) in mare_sire_ancestry:
-            clean_hsire = main.clean_horse_name(h_sire)
+        if h_damsire and pedigree_utils.clean_horse_name(h_damsire) in mare_sire_ancestry:
+            clean_hsire = pedigree_utils.clean_horse_name(h_sire)
             base_points = status_weights.get(h["status"], 100)
             clean_display_hsire = re.sub(r'\s*\(\d{4}\)', '', h_sire).strip()
             clean_display_h_ds = re.sub(r'\s*\(\d{4}\)', '', h_damsire).strip()
@@ -732,17 +703,17 @@ def suggest_matings(pedigree_db, all_profiles, mare_name, surface_pref="neither"
     # once instead of re-reading every winner's pedigree for each stallion.
     cross_hit_sires = set()
     for h_sire, _, h_damsire in parents.values():
-        if h_damsire and main.clean_horse_name(h_damsire) in mare_sire_ancestry:
-            cross_hit_sires.add(main.clean_horse_name(h_sire))
+        if h_damsire and pedigree_utils.clean_horse_name(h_damsire) in mare_sire_ancestry:
+            cross_hit_sires.add(pedigree_utils.clean_horse_name(h_sire))
 
     unfiltered_structural_hits = []
     for st_name, p_data in all_profiles.items():
-        clean_st = main.clean_horse_name(st_name)
+        clean_st = pedigree_utils.clean_horse_name(st_name)
         st_pedigree = pedigree_db.get(clean_st, {"Horse": st_name})
         if check_inbreeding_failsafe(st_pedigree, mare_pedigree, max_generation=3):
             continue
         has_cross_hit = clean_st in cross_hit_sires
-        if has_cross_hit and clean_st not in [main.clean_horse_name(c["name"]) for c in active_pool]:
+        if has_cross_hit and clean_st not in [pedigree_utils.clean_horse_name(c["name"]) for c in active_pool]:
             unfiltered_structural_hits.append(st_name)
 
     suggestions = []
@@ -752,9 +723,7 @@ def suggest_matings(pedigree_db, all_profiles, mare_name, surface_pref="neither"
             "name": cand["name"],
             "score": cand["score"],
             "rank": meta["rank"],
-            "stud_fee": meta["fee_str"],
-            "fee_num": meta["fee_num"],
-            "has_lineage": has_lineage_options(cand["name"], all_profiles, budget_filter=fee_cap if fee_cap != sys.maxsize else None),
+            "has_lineage": has_lineage_options(cand["name"], all_profiles),
             "cross_meta": cand["cross_meta"],
             "crosses": cand.get("crosses", []),
             "reasons_by_tier": cand["reasons_by_tier"],
@@ -762,35 +731,24 @@ def suggest_matings(pedigree_db, all_profiles, mare_name, surface_pref="neither"
 
     lineage_groups = []
     seen = set()
-    budget = fee_cap if fee_cap != sys.maxsize else None
     for cand in sorted_pool:
-        key = main.clean_horse_name(cand["name"])
+        key = pedigree_utils.clean_horse_name(cand["name"])
         if key in seen:
             continue
-        if has_lineage_options(cand["name"], all_profiles, budget_filter=budget):
+        if has_lineage_options(cand["name"], all_profiles):
             lineage_groups.append({"anchor": cand["name"], "variant": False})
             seen.add(key)
-    # Cross hits left out of the suggestions. Standing sires that are only over the
-    # fee cap (e.g. Into Mischief at a $100k max) come first, best-ranked first,
-    # so their in-budget sons/relatives are easy to find.
-    def _hit_order(name):
-        meta = get_profile_meta(name, all_profiles)
-        over = bool(meta["is_active"] and budget is not None and meta["fee_num"] > budget)
-        rank = int(meta["rank"]) if str(meta["rank"]).isdigit() else 10 ** 6
-        return (0 if over else 1, rank, name), over, meta
-    ordered_hits = sorted((_hit_order(n) + (n,) for n in unfiltered_structural_hits), key=lambda t: t[0])
-    for _, over, meta, unfil_name in ordered_hits:
-        key = main.clean_horse_name(unfil_name)
+    # Cross hits left out of the suggestions, best-ranked first, so their standing
+    # sons and relatives are easy to find.
+    def _hit_rank(name):
+        rank = get_profile_meta(name, all_profiles)["rank"]
+        return (int(rank) if str(rank).isdigit() else 10 ** 6, name)
+    for unfil_name in sorted(unfiltered_structural_hits, key=_hit_rank):
+        key = pedigree_utils.clean_horse_name(unfil_name)
         if key in seen:
             continue
-        if has_lineage_options(unfil_name, all_profiles, budget_filter=budget):
-            lineage_groups.append({
-                "anchor": unfil_name,
-                "variant": True,
-                "over_budget": over,
-                "stud_fee": meta["fee_str"] if over else None,
-                "rank": meta["rank"] if over else None,
-            })
+        if has_lineage_options(unfil_name, all_profiles):
+            lineage_groups.append({"anchor": unfil_name, "variant": True})
             seen.add(key)
 
     return {
@@ -799,18 +757,16 @@ def suggest_matings(pedigree_db, all_profiles, mare_name, surface_pref="neither"
         "mare_key": matched_key,
         "damsire": clean_display_damsire or None,
         "surface": surface,
-        "max_fee": None if fee_cap == sys.maxsize else fee_cap,
-        "min_fee": min_fee,
         "suggestions": suggestions,
         "lineage_groups": lineage_groups,
         "broodmare": broodmare_context(pedigree_db, mare_name),
     }
 
 
-def lineage_options_payload(stallion_name, all_profiles, budget_filter=None):
-    st_clean = main.clean_horse_name(stallion_name)
+def lineage_options_payload(stallion_name, all_profiles):
+    st_clean = pedigree_utils.clean_horse_name(stallion_name)
     all_relatives = find_lineage_relatives(st_clean)
-    sorted_relatives = sort_ancestor_list(all_relatives, all_profiles, budget_filter)
+    sorted_relatives = sort_ancestor_list(all_relatives, all_profiles)
     options = []
     for relative in sorted_relatives:
         meta = get_profile_meta(relative, all_profiles)
@@ -818,14 +774,12 @@ def lineage_options_payload(stallion_name, all_profiles, budget_filter=None):
             options.append({
                 "name": relative,
                 "rank": meta["rank"],
-                "stud_fee": meta["fee_str"],
-                "fee_num": meta["fee_num"],
             })
     return {"stallion": stallion_name, "options": options}
 
 
 def build_hypo_report(pedigree_db, all_profiles, sire_name, dam_name, persist=False):
-    dam_hit = main.lookup_pedigree(dam_name, pedigree_db)
+    dam_hit = pedigree_utils.lookup_pedigree(dam_name, pedigree_db)
     if dam_hit["ambiguous"]:
         return {"error": "ambiguous_year", "mare": dam_hit["clean_name"], "years": dam_hit["years"]}
     mare_pedigree, _ = lookup_mare_pedigree(pedigree_db, dam_name)
@@ -835,7 +789,7 @@ def build_hypo_report(pedigree_db, all_profiles, sire_name, dam_name, persist=Fa
     hypo_foal_name = f"{sire_name.title()} x {dam_display}"
     combined_pedigree = {
         "Horse": hypo_foal_name,
-        "Sire": copy.deepcopy(main.pedigree_tree(sire_name, pedigree_db) or {"Horse": sire_name}),
+        "Sire": copy.deepcopy(pedigree_utils.pedigree_tree(sire_name, pedigree_db) or {"Horse": sire_name}),
         "Dam": copy.deepcopy(mare_pedigree),
     }
     if persist:
@@ -850,23 +804,23 @@ def build_hypo_report(pedigree_db, all_profiles, sire_name, dam_name, persist=Fa
         "sire": sire_name,
         "dam": mare_pedigree.get("Horse", dam_name),
         "pedigree": combined_pedigree,
-        "inbreeding": main.compute_inbreeding(combined_pedigree),
+        "inbreeding": pedigree_utils.compute_inbreeding(combined_pedigree),
     }
 
 
 def top_crosses_payload(pedigree_db, stallion_name, limit=20):
-    clean_target = main.clean_horse_name(stallion_name)
+    clean_target = pedigree_utils.clean_horse_name(stallion_name)
     horse_summaries = build_horse_summaries(load_stakes_data())
     parents = winner_parents(pedigree_db, horse_summaries)
     crosses = {}
     status_weights = {"MG1W": 500, "G1W": 400, "MGSW": 300, "G2W": 250, "G3W": 200, "MSW": 150, "SW": 100}
     tier_order = ["MG1W", "G1W", "MGSW", "G2W", "G3W", "MSW", "SW"]
     for h_name, h in horse_summaries.items():
-        clean_h = main.clean_horse_name(h_name)
+        clean_h = pedigree_utils.clean_horse_name(h_name)
         if clean_h not in parents:
             continue
         h_sire, dam_name, h_damsire = parents[clean_h]
-        if main.clean_horse_name(h_sire) != clean_target:
+        if pedigree_utils.clean_horse_name(h_sire) != clean_target:
             continue
         if not h_damsire:
             continue
@@ -881,7 +835,7 @@ def top_crosses_payload(pedigree_db, stallion_name, limit=20):
         })
     ranked = []
     for ds_name, data in sorted(crosses.items(), key=lambda x: -x[1]["score"]):
-        lookup_key = main.clean_horse_name(ds_name)
+        lookup_key = pedigree_utils.clean_horse_name(ds_name)
         bms = BROODMARE_DATABASE.get(lookup_key) or {}
         ranked.append({
             "broodmare_sire": ds_name,
@@ -896,18 +850,18 @@ def broodmare_context(pedigree_db, mare_name):
     mare_pedigree, matched = lookup_mare_pedigree(pedigree_db, mare_name)
     if not mare_pedigree:
         return None
-    clean_mare = main.clean_horse_name(matched or mare_name)
-    mare_year = main.foaling_year(matched or "") or main.foaling_year(mare_pedigree.get("Horse", ""))
+    clean_mare = pedigree_utils.clean_horse_name(matched or mare_name)
+    mare_year = pedigree_utils.foaling_year(matched or "") or pedigree_utils.foaling_year(mare_pedigree.get("Horse", ""))
     summaries = build_horse_summaries(load_stakes_data())
     own = None
     for h_name, h in summaries.items():
-        if main.clean_horse_name(h_name) == clean_mare:
+        if pedigree_utils.clean_horse_name(h_name) == clean_mare:
             own = h
             break
     progeny = []
     parents = winner_parents(pedigree_db, summaries)
     for h_name, h in summaries.items():
-        clean_h = main.clean_horse_name(h_name)
+        clean_h = pedigree_utils.clean_horse_name(h_name)
         if clean_h not in parents:
             continue
         sire_name, dam_name, _ = parents[clean_h]

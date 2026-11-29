@@ -14,7 +14,7 @@ Sources (all through crossr_core.sample_db, i.e. Railway Postgres):
 2. ``graded_stakes`` - IFHA graded/group results plus hand-entered wins for
    horses without an Equibase profile (allowance, maiden, ... marked in the
    Group/Grade column). A row is used only when race_starts has no start for
-   that horse on that date, so it fills in horses not collected yet and overseas
+   that horse on that date, so it fills in horses with no race record on file and overseas
    Group races Equibase lacks, without counting a race twice.
 
 Black type (see is_black_type): G1-G3 ("Grade 1", "Group 2", "Gr3"), Listed / L,
@@ -90,7 +90,7 @@ def classify_race(grade, race_name, country) -> str | None:
 
 
 def horse_key(name, foal_year="") -> tuple[str, str]:
-    """(cleaned name, foal year) - same cleaning as main.clean_horse_name."""
+    """(cleaned name, foal year) - same cleaning as pedigree_utils.clean_horse_name."""
     cleaned = re.sub(r"\(.*?\)", "", str(name or ""))
     cleaned = cleaned.replace(".", "").replace("'", "").replace(",", "")
     year = str(foal_year or "").strip().split(".")[0]

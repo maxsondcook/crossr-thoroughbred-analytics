@@ -9,11 +9,12 @@ Steps:
   1. Create the app's tables in v2 (crossr_core.railway_db.ensure_schema and the modules that
      own their tables).
   2. db/crossr2_app_layer.sql fills sales_lots, race_horses, race_seasons, race_starts and
-     graded_stakes from the v2 schemas; stud_fees, breeding_seasons, stallion_rankings stay empty.
+     graded_stakes from the v2 schemas; breeding_seasons from data/breeding_seasons.csv (Jockey Club
+     mares-bred report); stallion_rankings stays empty.
   3. pedigrees <- pedigree_build/manual.json + equibase.json (scripts/pedigrees/build_pedigrees.py),
      reshaped into the app's nested {"Horse", "Sire", "Dam"} trees.
   4. App state is copied from the old database (service "Postgres"): APP_STATE below. Nothing
-     computed from collected data is copied (fee bands, the old sales model, cached hip reports,
+     computed from unlicensed data is copied (fee bands, the old sales model, cached hip reports,
      weekly reports); the app rebuilds what it needs.
   5. Table versions are bumped and the sales hub index is rebuilt.
 
@@ -40,7 +41,7 @@ import load  # noqa: E402
 SQL = ROOT / "db" / "crossr2_app_layer.sql"
 PEDIGREE_BUILD = ROOT / "pedigree_build"
 RUNTIME = ("sales_lots", "race_horses", "race_seasons", "race_starts", "graded_stakes",
-           "stud_fees", "breeding_seasons", "stallion_rankings")
+           "breeding_seasons", "stallion_rankings")
 # The app's own records: created by people using the site, not derived from race data.
 APP_STATE = ("users", "sessions", "preferences", "accounts", "clients", "client_preferences",
              "industry_roles", "notes", "guest_passes", "access_requests", "hypofoals",
@@ -165,7 +166,7 @@ def main() -> None:
     args = ap.parse_args()
 
     os.environ["DATABASE_URL"] = load.url()  # crossr_core modules below now write to v2
-    from crossr_core import access, entries, guest_pass, hip_cache, railway_db, weekly
+    from crossr_core import access, guest_pass, hip_cache, railway_db
 
     t0 = time.time()
     print("creating app tables", flush=True)
@@ -174,8 +175,6 @@ def main() -> None:
     with railway_db.connect() as conn:
         access.ensure_schema(conn)
         guest_pass._ensure(conn)
-        weekly._ensure(conn)
-        entries.ensure(conn)
 
     conn = load.connect()
     known = known_catalog_files()
@@ -189,6 +188,8 @@ def main() -> None:
 
     print("filling runtime tables", flush=True)
     conn.execute(SQL.read_text())
+    from load_breeding_seasons import load_breeding_seasons, read_rows
+    load_breeding_seasons(conn, read_rows())
     counts = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in RUNTIME}
     conn.commit()
     for t, n in counts.items():

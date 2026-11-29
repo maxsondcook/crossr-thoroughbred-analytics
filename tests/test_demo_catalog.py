@@ -28,9 +28,9 @@ def test_inbreeding_uses_the_real_function_on_a_synthetic_tree():
 
 
 def test_synthetic_inbreeding_does_not_expand_a_historical_leaf(monkeypatch):
-    import main
+    import pedigree_utils
 
-    monkeypatch.setattr(main, "PEDIGREE_DATABASE", {
+    monkeypatch.setattr(pedigree_utils, "PEDIGREE_DATABASE", {
         "NORTHWIND BELL": {
             "Horse": "Northwind Bell (1981)",
             "Sire": {"Horse": "Secret Sire (1970)", "Sire": None, "Dam": None},
@@ -50,8 +50,7 @@ def test_mating_excludes_ancestors_and_ranks_the_cross():
     assert names[0] == "Harbor Mischief"
     assert "Cedar Banner" not in names
     assert "Lumen Code" not in names
-    cheap = demo.suggest("Key of Virginia", surface="dirt", max_fee=10000)
-    assert [row["name"] for row in cheap["suggestions"]] == ["Iron Lantern"]
+    assert all("stud_fee" not in row for row in result["suggestions"])
 
 
 def test_sale_hip_is_synthetic_and_labeled():
@@ -62,8 +61,7 @@ def test_sale_hip_is_synthetic_and_labeled():
     assert hip["lot"]["covering_sire"] == "Harbor Mischief"
     assert "not a record" in hip["disclosure"].lower() or "not the historical" in hip["disclosure"].lower()
     yearling = demo.upcoming_lot(demo.UPCOMING_ID, "2")
-    assert yearling["market_prediction"]["illustrative"] is True
-    assert yearling["market_prediction"]["p90"] > yearling["market_prediction"]["p10"]
+    assert yearling["similar_crosses"] and "market_prediction" not in yearling
 
 
 def test_one_character_search_does_not_dump_the_catalog():

@@ -1,7 +1,7 @@
 """Sale-title, price and name helpers, plus the raw sales-CSV parser the pipeline uses.
 
 The API reads sales from Postgres (crossr_core.sales); load_and_process_csv is
-only for scripts/pipeline/run.py turning raw sales_data/ files into sales_lots.
+for turning raw sale result files into sales_lots rows (``sales_rows``).
 """
 from pathlib import Path
 import csv
@@ -309,3 +309,40 @@ def calculate_sales_stats(records, target_stallion=None):
             "last_5_cutoff": last_5_years_cutoff,
         }
     return {"split": False, "lifetime": compute_sales_metrics(records)}
+
+
+def sales_rows(path: Path) -> list[dict]:
+    """sales_lots rows for one catalog CSV in sales_data/."""
+    year_match = re.search(r"\d{4}", path.name)
+    catalog_year = year_match.group(0) if year_match else ""
+    title = clean_title(path.name)
+    rows = []
+    for lot in load_and_process_csv(path):
+        rows.append({
+            "catalog_year": catalog_year,
+            "catalog_title": title,
+            "source_file": path.name,
+            "hip": lot.get("hip"),
+            "name": lot.get("name"),
+            "name_key": clean_search_string(lot.get("name")),
+            "sex": lot.get("sex"),
+            "sex_letter": lot.get("sex_letter"),
+            "sire": lot.get("sire"),
+            "sire_key": clean_search_string(lot.get("sire")),
+            "dam": lot.get("dam"),
+            "dam_key": clean_search_string(lot.get("dam")),
+            "damsire": lot.get("damsire"),
+            "damsire_key": clean_search_string(lot.get("damsire")),
+            "color": lot.get("color"),
+            "consignor": lot.get("consignor"),
+            "purchaser": lot.get("purchaser"),
+            "barn": lot.get("barn"),
+            "foaled_location": lot.get("foaled_location"),
+            "birth_year": lot.get("birth_year"),
+            "price_raw": lot.get("price_raw"),
+            "price_num": lot.get("price_num"),
+            "is_rna": lot.get("is_rna"),
+            "is_out": lot.get("is_out"),
+            "is_fasig": lot.get("is_fasig"),
+        })
+    return rows

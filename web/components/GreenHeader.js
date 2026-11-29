@@ -6,10 +6,8 @@ import { usePathname } from "next/navigation";
 import { loadUser, signOutAccount } from "../lib/auth";
 
 const LINKS = [
-  { href: "/stallions", label: "STALLIONS" },
   { href: "/hypomating", label: "HYPOMATING" },
   { href: "/sales", label: "SALES" },
-  { href: "/barn", label: "MY BARN", barn: true },
 ];
 
 export default function GreenHeader({ compact = false }) {
@@ -41,7 +39,7 @@ export default function GreenHeader({ compact = false }) {
         ))}
         {user ? (
           <>
-            <Link href="/barn" className="account-link">{user.username}</Link>
+            <span className="account-link">{user.username}</span>
             <button className="home-signout" onClick={() => signOutAccount()}>Sign out</button>
           </>
         ) : (

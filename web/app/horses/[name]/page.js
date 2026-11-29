@@ -4,7 +4,6 @@ import { Fragment, Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { apiGet, horseHref } from "../../../lib/api";
-import { isStarred, toggleStar, saveFavorite } from "../../../lib/barn";
 import PedigreeChart from "../../../components/PedigreeChart";
 import FemaleFamily from "../../../components/FemaleFamily";
 import StallionSalesPanel from "../../../components/StallionSalesPanel";
@@ -94,7 +93,7 @@ function withBroodmareSireList(meta, rows, countLabel) {
   const id = "broodmare_sire";
   return {
     ...meta,
-    lists: [...lists, { id, label: "Broodmare Sire", group: "sire-list" }],
+    lists: [...lists, { id, label: "Broodmare Sire", group: "rankings" }],
     columns: {
       ...(meta.columns || {}),
       [id]: [
@@ -240,7 +239,7 @@ function formatRankingCell(row, col) {
 }
 
 // Shown elsewhere on the page, so left out of the rankings table.
-const RANKING_HIDDEN_KEYS = new Set(["chief_earner", "chief_earner_earnings", "stud_fee", "farm"]);
+const RANKING_HIDDEN_KEYS = new Set(["chief_earner", "chief_earner_earnings", "farm"]);
 // Runner/winner column pairs collapsed into one Win% column.
 // Raw runner/winner counts are left out; SW% (stakes winners ÷ runners) stands in for BT SWs.
 const RUNNER_KEYS = new Set([
@@ -256,8 +255,7 @@ function shapeRankingTable(rawColumns, rawRows, rankList) {
   const replacesStakesWins = canSwPct && keys.has("stakes_wins");
   const columns = [];
   for (const col of rawColumns) {
-    // The Stud Fee list ranks by fee, so it keeps that column.
-    if (RANKING_HIDDEN_KEYS.has(col.key) && !(rankList === "stud_fee" && col.key === "stud_fee")) continue;
+    if (RANKING_HIDDEN_KEYS.has(col.key)) continue;
     // Broodmare-sire tables keep Runners (it was the old Broodmare Sire panel's count column).
     if (RUNNER_KEYS.has(col.key) && !(rankList === "leading_broodmare_sires" && col.key === "runners")) continue;
     if (col.key === "stakes_wins" && replacesStakesWins) {
@@ -437,8 +435,8 @@ function StallionRankingsPanel({ rankingMeta: rawRankingMeta, rankList: rawRankL
     ? ((rankingMeta.lists || []).find((l) => l.group !== "book")?.id || groupedList)
     : groupedList;
   const lists = rankingMeta.lists || [];
-  const sire-listLists = lists.filter((list) => list.group !== "book");
-  // Book ranks (stud fee, mares bred) live in the Stud Fee & Mares Bred panel.
+  const rankingLists = lists.filter((list) => list.group !== "book");
+  // Book ranks (mares bred) live in the Mares Bred panel.
   const bookLists = [];
   const { columns, rows } = useMemo(
     () => shapeRankingTable(
@@ -505,7 +503,7 @@ function StallionRankingsPanel({ rankingMeta: rawRankingMeta, rankList: rawRankL
           {summaries.map((item) => (
             <option key={item.id} value={item.id}>{item.label}</option>
           ))}
-          {sire-listLists.map((list) => (
+          {rankingLists.map((list) => (
             <option key={list.id} value={list.id}>{list.label}</option>
           ))}
           {bookLists.length ? (
@@ -805,7 +803,6 @@ function BreedingPanel({ panel, hrefFor }) {
               <tr>
                 <th>Stallion</th>
                 <th>Location</th>
-                <th>Stud Fee</th>
                 <th>{suggested ? "Proven crosses" : "Similarity"}</th>
               </tr>
             </thead>
@@ -814,7 +811,6 @@ function BreedingPanel({ panel, hrefFor }) {
                 <tr key={r.name}>
                   <td><Link href={hrefFor(r.name)}>{r.name}</Link></td>
                   <td>{r.location || "—"}</td>
-                  <td className="money">{r.stud_fee || "—"}</td>
                   <td>{suggested ? (r.evidence || "—") : (r.similarity != null ? `${r.similarity}%` : "—")}</td>
                 </tr>
               ))}
@@ -839,7 +835,6 @@ function HorsePage() {
   const decoded = decodeURIComponent(name || "");
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
-  const [tick, setTick] = useState(0);
   const [rankList, setRankList] = useState("leading_sire");
   const [showAllProgeny, setShowAllProgeny] = useState(false);
   const [breeding, setBreeding] = useState(null);
@@ -847,7 +842,10 @@ function HorsePage() {
   const layout = "tabs";
   const [tab, setTab] = useState("general");
   useEffect(() => { setTab("general"); }, [decoded]);
-  const returnTarget = useMemo(() => resolveReturnTarget(searchParams), [searchParams]);
+  // Read the saved return page after mount: the server has no browser storage, so resolving it
+  // during render made the server and client disagree on the button label.
+  const [returnTarget, setReturnTarget] = useState(() => ({ kind: "fallback", href: "/hypomating", label: "Hypomating", sales: null }));
+  useEffect(() => { setReturnTarget(resolveReturnTarget(searchParams)); }, [searchParams]);
   const salesReturn = returnTarget.sales;
   const hrefFor = useMemo(
     () => (horseName) => (salesReturn ? horseHrefWithReturn(horseName, salesReturn) : horseHref(horseName)),
@@ -891,7 +889,7 @@ function HorsePage() {
       router.back();
       return;
     }
-    router.push("/stallions");
+    router.push("/");
   }
 
   const backLabel = returnTarget?.label
@@ -969,8 +967,8 @@ function HorsePage() {
   const bmsCountLabel = (data.broodmare_sire || []).find((row) => row.count_label)?.count_label || "Runners";
   const rankingMeta = withBroodmareSireList(data.sire_rankings || {}, data.broodmare_sire || [], bmsCountLabel);
   const RANK_LISTS = rankingMeta.lists || [];
-  // Stud fee / mares bred ranks show beside the book figures, not in the rankings list.
-  const bookRank = { stud_fee: {}, mares_bred: {} };
+  // Mares-bred ranks show beside the book figures, not in the rankings list.
+  const bookRank = { mares_bred: {} };
   for (const id of Object.keys(bookRank)) {
     for (const row of (rankingMeta.rows || {})[id] || []) bookRank[id][row.year] = row.rank;
   }
@@ -996,14 +994,6 @@ function HorsePage() {
           {backLabel}
         </button>
         <button className="ghost" type="button" onClick={goBack}>Close</button>
-        <button
-          className="ghost star-btn"
-          type="button"
-          title="Star"
-          onClick={() => { toggleStar(data.name); saveFavorite(data.name); setTick((n) => n + 1); }}
-        >
-          {isStarred(data.name) && tick >= 0 ? "★" : "☆"}
-        </button>
       </div>
       {tabbed ? (
         <nav className="horse-tabs dash-span" aria-label="Horse sections">
@@ -1056,8 +1046,8 @@ function HorsePage() {
               </div>
               <div className="kpi-row">
                 <div className="kpi">
-                  <span>Stud Fee</span>
-                  <b>{offDuty ? offDuty.toUpperCase() : s.stud_fee || "—"}</b>
+                  <span>Status</span>
+                  <b>{offDuty ? offDuty.toUpperCase() : "STANDING"}</b>
                 </div>
                 {s.rank && String(s.rank).toUpperCase() !== "N/A" ? (
                   <div className="kpi">
@@ -1133,14 +1123,12 @@ function HorsePage() {
 
         {show("studbook") && (data.stud_book || []).length ? (
           <div className="panel panel-wide">
-            <h4>STUD FEE & MARES BRED</h4>
+            <h4>MARES BRED</h4>
           <div className="history-wrap">
             <table className="book-table">
               <thead>
                 <tr>
                   <th>Year</th>
-                  <th title="Stud fee">Fee</th>
-                  <th title="Stud fee rank">Fee Rk</th>
                   <th title="Mares bred">Mares</th>
                   <th title="Mares bred rank">MB Rk</th>
                   <th title="Live foals">Foals</th>
@@ -1151,8 +1139,6 @@ function HorsePage() {
                 {data.stud_book.map((row) => (
                   <tr key={row.year}>
                     <td>{row.year}</td>
-                    <td className="money">{row.stud_fee || "—"}</td>
-                    <td>{bookRank.stud_fee[row.year] ? `#${bookRank.stud_fee[row.year]}` : "—"}</td>
                     <td>{row.mares_bred ?? "—"}</td>
                     <td>{bookRank.mares_bred[row.year] ? `#${bookRank.mares_bred[row.year]}` : "—"}</td>
                     <td>{row.live_foals ?? "—"}</td>

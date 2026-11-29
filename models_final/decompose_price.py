@@ -24,7 +24,6 @@ import json
 import time
 
 import joblib
-import numpy as np
 import pandas as pd
 
 import features as F

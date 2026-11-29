@@ -65,6 +65,13 @@ export function saveHypofoal(entry) {
   return barn;
 }
 
+export function removeHypofoal(foalName) {
+  const barn = loadBarn();
+  barn.hypofoals = barn.hypofoals.filter((h) => h.foal_name !== foalName);
+  saveBarn(barn);
+  return barn;
+}
+
 export function saveFavorite(name) {
   const barn = loadBarn();
   barn.favorites = [name, ...barn.favorites.filter((n) => n !== name)].slice(0, 40);

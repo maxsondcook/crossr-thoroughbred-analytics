@@ -1,13 +1,15 @@
 -- The app's runtime tables, rebuilt inside the v2 database from licensed v2 data.
 --
--- The API (crossr_core) reads eight flat TEXT tables (crossr_core.sample_db.TABLES). This file
+-- The API (crossr_core) reads flat TEXT tables (crossr_core.sample_db.TABLES). This file
 -- fills them from the v2 schemas so the app runs on licensed data without a rewrite:
 --   sales_lots     <- sales.lot + sales.sale (Keeneland, Fasig-Tipton, OBS catalogs)
 --   race_horses    <- core.horse (Equibase Data Hub)
 --   race_seasons   <- racing.horse_year_summary, one row per horse and year plus a Career row
 --   race_starts    <- racing.race_start + racing.race + ref.track
 --   graded_stakes  <- ifha.race + ifha.placing
---   stud_fees, breeding_seasons, stallion_rankings  stay empty (no licensed source)
+--   stallion_rankings  stays empty (no licensed source)
+--   breeding_seasons  is emptied here, then build_app_layer.py loads data/breeding_seasons.csv
+--                     (Jockey Club mares-bred report; load_breeding_seasons.py)
 --
 -- Run by scripts/crossr2/build_app_layer.py, which first creates the tables
 -- (crossr_core.railway_db.ensure_schema) and pg_temp.app_sale_file (sale file -> the catalog
@@ -22,10 +24,11 @@ $$;
 
 -- ---------------------------------------------------------------------------------------------
 TRUNCATE sales_lots, race_horses, race_seasons, race_starts, graded_stakes,
-         stud_fees, breeding_seasons, stallion_rankings RESTART IDENTITY;
+         breeding_seasons, stallion_rankings RESTART IDENTITY;
 
 -- ---------------------------------------------------------------------------------------------
--- sales_lots: unnamed foals are labelled "SIRE x DAM 'YY" as in the catalogs
+-- sales_lots: a lot shows the horse's registered name where one is known (catalog, Equibase,
+-- another sale or a hand-typed pedigree: db/crossr2_lot_names.sql), else "SIRE x DAM 'YY"
 INSERT INTO sales_lots (catalog_year, catalog_title, source_file, hip, name, name_key, sex,
                         sex_letter, sire, sire_key, dam, dam_key, damsire, damsire_key, color,
                         consignor, purchaser, barn, foaled_location, birth_year, price_raw,
@@ -41,7 +44,7 @@ SELECT s.year::text, s.title, f.app_source_file, l.hip, x.name, lower(x.name), l
 FROM sales.lot l
 JOIN sales.sale s USING (sale_id)
 JOIN pg_temp.app_sale_file f USING (source_file_id)
-CROSS JOIN LATERAL (SELECT coalesce(nullif(btrim(l.horse_name), ''),
+CROSS JOIN LATERAL (SELECT coalesce(nullif(btrim(l.registered_name), ''), nullif(btrim(l.horse_name), ''),
         l.sire_name || ' x ' || l.dam_name
         || CASE WHEN l.year_of_birth IS NOT NULL
                 THEN ' ''' || lpad((l.year_of_birth % 100)::text, 2, '0') ELSE '' END) AS name) x

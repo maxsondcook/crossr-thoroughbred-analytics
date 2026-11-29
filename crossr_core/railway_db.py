@@ -2,7 +2,7 @@
 
 DATABASE_URL must be set (Railway injects it into any service that references
 its Postgres database; locally, point it at the `crossr_dev` database or a copy).
-Fill a fresh database with scripts/load_railway.py.
+Fill a fresh database with scripts/crossr2/.
 
 Tables
 ------
@@ -57,7 +57,7 @@ def require() -> None:
     if not database_url():
         raise DatabaseNotConfigured(
             "DATABASE_URL is not set. Crossr reads all data from Postgres: point it at "
-            "Railway's crossr_dev database (or a copy) - see docs/RAILWAY.md."
+            "Railway's crossr_dev database (or a copy); scripts/crossr2/ builds one."
         )
 
 
@@ -337,7 +337,7 @@ def read_pedigree_map(compact: bool = False, table: str = "pedigrees") -> dict:
 
 
 def upsert_pedigrees(items: dict, batch: int = 2000, table: str = "pedigrees") -> int:
-    """Insert or replace trees by key (collectors, saved hypo-foals)."""
+    """Insert or replace trees by key (loaders, saved hypo-foals)."""
     if not items:
         return 0
     ensure_schema()

@@ -235,7 +235,6 @@ def main() -> None:
     def blend(d, tob_b=b2, gbm=gb2):
         return w * (gbm.predict(d[GB_X]) + gb_shift) + (1 - w) * (linear_frame(d) @ tob_b + tob_shift)
 
-    sold_trva = trva[trva["rna"] == 0]
     q10 = hgb(loss="quantile", quantile=0.10, **params).fit(tr_sold[GB_X], tr_sold["log_price"])
     q90 = hgb(loss="quantile", quantile=0.90, **params).fit(tr_sold[GB_X], tr_sold["log_price"])
     cq = np.maximum(q10.predict(va_sold[GB_X]) - yv, yv - q90.predict(va_sold[GB_X]))

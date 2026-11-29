@@ -1,7 +1,7 @@
 """Single entry point for the pedigree map: the ``pedigrees`` table in Postgres.
 
 Callers get a {key: tree} dict (a CompactPedigreeMap in the API). The old
-pedigrees_database.py file is only read by scripts/load_railway.py.
+pedigrees are loaded by scripts/crossr2/build_app_layer.py.
 """
 
 from __future__ import annotations

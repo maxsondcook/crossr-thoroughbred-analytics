@@ -1,9 +1,9 @@
 """Canonical runtime store: the 8 Crossr tables, read from Postgres.
 
 All data lives in the database named by DATABASE_URL (crossr_core.railway_db);
-there is no local-file fallback. Collectors and the pipeline write here with
+there is no local-file fallback. Loaders write here with
 atomic replace, and the API reloads a table when its version changes so it can
-keep serving while collects merge new rows.
+keep serving while new rows are merged.
 """
 
 from __future__ import annotations
@@ -16,12 +16,11 @@ from collections.abc import Mapping
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-# Source CSVs for scripts/load_railway.py and the pipeline's staging only; the app never reads them.
+# Source CSVs for the loaders only; the app never reads them.
 DATA_DIR = Path(os.environ.get("CROSSR_SAMPLE_DATA", str(ROOT / "data")))
 
-# The eight runtime tables (one per former data/*.csv; columns are the CSV headers).
+# The runtime tables (one per former data/*.csv; columns are the CSV headers).
 TABLES = {
-    "stud_fees": ["Year", "Stallion", "Stud Fee", "Farm", "Source List", "Notes"],
     "race_horses": [
         "id", "pedigree_key", "name_key", "foal_year", "display_name", "foaled_in",
         "breed", "color", "sex", "foaled", "sire", "sire_refno", "dam", "dam_refno",
@@ -86,7 +85,7 @@ APP_TABLES = {
     "clients": ["client_id", "account_id", "client_name"],
     "client_preferences": [
         "preference_id", "client_id", "sex", "foaled", "surface",
-        "min_stud_fee", "max_stud_fee", "sire_name", "requires_producer_note",
+        "sire_name", "requires_producer_note",
     ],
     "notes": ["note_id", "account_id", "sale_title", "hip", "body", "source", "updated_at"],
     "hypothetical_matings": ["mating_key", "horse_name", "sire_name", "dam_name", "pedigree_json"],
@@ -94,7 +93,6 @@ APP_TABLES = {
 
 # Upsert identity keys per table (columns that uniquely identify a row).
 UPSERT_KEYS = {
-    "stud_fees": ("Year", "Stallion", "Source List"),
     "race_horses": ("id",),
     "race_seasons": ("id",),
     "race_starts": ("id",),
@@ -253,7 +251,7 @@ def invalidate(table: str | None = None) -> None:
 
 
 def atomic_write_table(table: str, rows: list[dict]) -> int:
-    """Replace the whole table atomically. Safe mid-collect.
+    """Replace the whole table atomically. Safe mid-load.
 
     One transaction (DELETE + COPY); rows are streamed, not copied into a list.
     """
@@ -390,48 +388,6 @@ def graded_stakes_winners() -> list[dict]:
     return records
 
 
-_FEE_HISTORY: tuple[object, dict[str, dict[int, int]]] | None = None
-
-
-def stud_fee_history() -> dict[str, dict[int, int]]:
-    """stallion name_key -> {year: fee in US dollars} from stud_fees.
-
-    Cached per table version: catalog pages call this once per lot. Foreign fees
-    are converted (JPY 4,000,000 is ~$25,850, not $4,000,000); fees in currencies
-    without a rate and "Private" rows are left out. Where two sources list the
-    same season, a dollar fee wins.
-    """
-    global _FEE_HISTORY
-    from crossr_core.fees import parse_fee, usd_estimate
-
-    rows = load_table("stud_fees")
-    version = _MTIME.get("stud_fees")
-    if _FEE_HISTORY is not None and _FEE_HISTORY[0] == version:
-        return _FEE_HISTORY[1]
-    out: dict[str, dict[int, int]] = {}
-    dollars: set[tuple[str, int]] = set()
-    for row in rows:
-        key = name_key(row.get("Stallion") or "")
-        if not key:
-            continue
-        try:
-            year = int(str(row.get("Year") or "").strip())
-        except ValueError:
-            continue
-        amount, currency = parse_fee(row.get("Stud Fee"))
-        fee = usd_estimate(amount, currency)
-        if not fee or ((key, year) in dollars and currency != "USD"):
-            continue
-        if currency == "USD":
-            dollars.add((key, year))
-        out.setdefault(key, {})[year] = fee
-    _FEE_HISTORY = (version, out)
-    return out
-
-
-_BREEDING_INDEX: tuple[object, dict[str, list[dict]]] | None = None
-
-
 def breeding_for_stallion(stallion: str, year: int | None = None) -> list[dict]:
     global _BREEDING_INDEX
     rows_all = load_table("breeding_seasons")
@@ -543,18 +499,18 @@ def stallion_foal_year(name: str, first_season: int) -> int:
 
 
 _ROSTER_CACHE: dict = {}
-_ROSTER_TABLES = ("stud_fees", "breeding_seasons", "stallion_rankings", "race_horses")
+_ROSTER_TABLES = ("breeding_seasons", "stallion_rankings", "race_horses")
 
 
-def stallion_roster_from_fees(year: int | None = None) -> dict[str, dict]:
-    """Cached _stallion_roster_from_fees (rebuilt when a source table changes).
+def stallion_roster(year: int | None = None) -> dict[str, dict]:
+    """Cached _stallion_roster (rebuilt when a source table changes).
 
     Callers get their own copy of each card, so edits never leak into the cache.
     """
     key = (year, datetime.date.today().year, tuple(table_version(t) for t in _ROSTER_TABLES))
     hit = _ROSTER_CACHE.get(year)
     if hit is None or hit[0] != key:
-        hit = (key, _stallion_roster_from_fees(year))
+        hit = (key, _stallion_roster(year))
         _ROSTER_CACHE[year] = hit
     return {name: dict(card) for name, card in hit[1].items()}
 
@@ -586,26 +542,16 @@ def _latest_run_start(seasons, foal_year: int = 0) -> int:
     return start
 
 
-def _stallion_roster_from_fees(year: int | None = None) -> dict[str, dict]:
-    """Active stud cards derived from stud_fees (+ latest breeding_seasons).
+def _stallion_roster(year: int | None = None) -> dict[str, dict]:
+    """Stud cards for every stallion on The Jockey Club's mares-bred report.
 
-    "Stud Duty Year" is the FIRST season in stud_fees or breeding_seasons (entered stud). The fee is
-    from the latest season up to the current year: announced future seasons
-    (fee-source lists next year's fees) never count as the current fee.
-    "Latest Season" is that season's year.
+    "Stud Duty Year" is his first season in the current run of reports (entered stud), "Latest
+    Season" his latest reported season, and Farm the state or province he stood in that season.
+    ``year`` limits the latest season to that year or earlier.
     """
-    from crossr_core.fees import format_fee, parse_fee, usd_estimate
+    from crossr_core.identity import card_foal_year
 
-    current_year = datetime.date.today().year
-    fees = load_table("stud_fees")
-    by_stallion: dict[str, list] = {}
-    for row in fees:
-        key = name_key(row.get("Stallion") or "")
-        if not key:
-            continue
-        by_stallion.setdefault(key, []).append(row)
     breeding = {}
-    first_bred: dict[str, int] = {}
     bred_years: dict[str, set] = {}
     for row in load_table("breeding_seasons"):
         key = name_key(row.get("stallion") or "")
@@ -613,7 +559,8 @@ def _stallion_roster_from_fees(year: int | None = None) -> dict[str, dict]:
             y = int(str(row.get("breeding_year") or "").strip())
         except ValueError:
             continue
-        first_bred[key] = min(y, first_bred.get(key, y))
+        if not key or (year is not None and y > year):
+            continue
         bred_years.setdefault(key, set()).add(y)
         prior = breeding.get(key)
         if prior is None or y > prior[0]:
@@ -631,59 +578,21 @@ def _stallion_roster_from_fees(year: int | None = None) -> dict[str, dict]:
         prior = ranks.get(key)
         if prior is None or y > prior[0]:
             ranks[key] = (y, r)
-    foal_years = _foal_years_for(by_stallion.keys())
 
     profiles = {}
-    for key, rows in by_stallion.items():
-        dated = []
-        for row in rows:
-            try:
-                y = int(str(row.get("Year") or "").strip())
-            except ValueError:
-                continue
-            dated.append((y, row))
-        if not dated:
+    for key, (y, row) in breeding.items():
+        display = (row.get("stallion") or "").strip()
+        if not display:
             continue
-        # A mares-bred report counts as a season even when no fee was listed.
-        seasons = {y for y, _ in dated} | set(bred_years.get(key, ()))
-        latest = max(seasons)
-        from crossr_core.identity import card_foal_year
-
-        # His own foaling year from the rankings (rows that describe stallions):
-        # the youngest ranked namesake old enough to stand in the latest season.
-        # race_horses is not used here: a young unraced namesake would fit too.
-        own_year = card_foal_year((rows[0].get("Stallion") or ""), latest)
-        first_season = _latest_run_start(seasons, own_year)
-        if year is not None:
-            pool = [pair for pair in dated if pair[0] == year]
-        else:
-            pool = [pair for pair in dated if pair[0] <= current_year]
-        pool = pool or dated
-        y = max(p[0] for p in pool)
-        # Same season from two sources: prefer a row with a fee (and in dollars).
-        season_rows = [r for yy, r in pool if yy == y]
-        row = max(
-            season_rows,
-            key=lambda r: (parse_fee(r.get("Stud Fee"))[0] is not None, parse_fee(r.get("Stud Fee"))[1] == "USD"),
-        )
-        amount, currency = parse_fee(row.get("Stud Fee"))
-        fee = usd_estimate(amount, currency) or 0
-        mb = breeding.get(key)
+        first_season = _latest_run_start(bred_years.get(key, ()), 0)
         rank = ranks.get(key)
-        display = (row.get("Stallion") or "").strip()
-        # The rankings record the stallion's own foaling year; race_horses may only
-        # know a younger namesake (e.g. Englishman 2002 vs Englishman 2023).
-        year_born = card_foal_year(display, first_season) or _foal_year_for_stud(foal_years.get(key, []), first_season)
         profiles[display] = {
-            "Farm": row.get("Farm") or "",
-            "Year Born": year_born,
+            "Farm": (row.get("state") or "").strip(),
+            "Year Born": card_foal_year(key, first_season) or 0,
             "Stud Duty Year": first_season,
             "Latest Season": y,
-            "Stud Fee": fee,
-            "Stud Fee Display": format_fee(row.get("Stud Fee")) or "",
-            "Stud Fee Currency": currency or "",
             "Status": "active",
-            "Notes": row.get("Notes") or "",
+            "Notes": "",
             "Surface": "",
             "Height": "N/A",
             "Conformation & Physical Profile": "",
@@ -691,7 +600,8 @@ def _stallion_roster_from_fees(year: int | None = None) -> dict[str, dict]:
             "Career Highlight": "",
             "Race Record": {},
             "sire_rank": rank[1] if rank else "",
-            "mares_bred_2025": (mb[1].get("mares_bred") if mb and mb[0] >= 2025 else "") if mb else "",
+            "mares_bred_2025": row.get("mares_bred") if y >= 2025 else "",
+            "Latest Bred Season": y,
             "_name_key": key,
         }
     return profiles

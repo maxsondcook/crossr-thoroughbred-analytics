@@ -6,13 +6,8 @@ page is computed live, stored, and returned; a stored page whose inputs changed
 (catalog, models or source tables) is returned at once and refreshed in the
 background.
 
-    python scripts/precompute_catalogs.py                 # every upcoming catalog, stale hips only
-    python scripts/precompute_catalogs.py --full "Keeneland November Breeding Stock Sale (2026)"
-    python scripts/precompute_catalogs.py --recollected     # hips whose pedigree collect finished since
-
-Per-hip collect status comes from the data pipeline's tables (STATUS_TABLE,
-CATALOG_STATUS_TABLE) when they exist; it is read live, never baked into the
-stored page, so "pedigree still updating" notes clear as soon as a hip is done.
+An optional per-hip status (STATUS_TABLE, CATALOG_STATUS_TABLE) is read live when those tables
+exist, never baked into the stored page.
 """
 
 from __future__ import annotations
@@ -28,7 +23,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 CACHE_VERSION = "4"  # 4: pedigree gaps filled from ancestors' own records
 
 TABLE = "upcoming_hip_cache"
-# Owned by the data pipeline: per-hip collect state and the "catalog complete" signal.
+# Optional, written by a data loader: per-hip data status and the "catalog complete" signal.
 STATUS_TABLE = "upcoming_hip_status"  # (catalog_id, hip, status, updated_at)
 CATALOG_STATUS_TABLE = "upcoming_catalog_status"  # (catalog_id, complete, updated_at)
 
@@ -36,7 +31,6 @@ CATALOG_STATUS_TABLE = "upcoming_catalog_status"  # (catalog_id, complete, updat
 INPUT_TABLES = (
     "upcoming_catalogs",
     "sales_lots",
-    "stud_fees",
     "breeding_seasons",
     "race_horses",
     "race_seasons",
@@ -152,7 +146,7 @@ def _jsonable(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 # ------------------------------------------------------------------ read path
 def _overlay(conn, catalog_id: str, hip: str, payload: Dict[str, Any]) -> None:
-    """Live fields never baked into a stored page: stars / notes and collect status."""
+    """Live fields never baked into a stored page: stars / notes and data status."""
     lot = payload.get("lot") or {}
     rec = conn.execute(
         "SELECT starred, notes FROM upcoming_lot_marks WHERE catalog_id = %s AND hip = %s",
@@ -188,7 +182,7 @@ def get(
 ) -> Optional[Dict[str, Any]]:
     """Stored hip page (refreshed in the background when stale), else computed live and stored.
 
-    One connection: stored page, input versions, stars / notes and collect status.
+    One connection: stored page, input versions, stars / notes and data status.
     """
     ensure_schema()
     with _db().connect() as conn:
@@ -251,23 +245,6 @@ def stale_hips(catalog_id: str, hips: List[str], current: str) -> List[str]:
             )
         }
     return [h for h in hips if h not in fresh]
-
-
-def recollected_hips(catalog_id: str) -> List[str]:
-    """Hips whose collect status changed after their page was stored (or never stored)."""
-    ensure_schema()
-    with _db().connect() as conn:
-        if not _exists(conn, STATUS_TABLE):
-            return []
-        return [
-            hip
-            for (hip,) in conn.execute(
-                f"SELECT s.hip FROM {STATUS_TABLE} s LEFT JOIN {TABLE} c "
-                "ON c.catalog_id = s.catalog_id AND c.hip = s.hip "
-                "WHERE s.catalog_id = %s AND (c.computed_at IS NULL OR s.updated_at > c.computed_at)",
-                (catalog_id,),
-            )
-        ]
 
 
 def build(

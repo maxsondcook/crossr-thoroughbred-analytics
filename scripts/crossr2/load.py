@@ -3,8 +3,9 @@
 Usage:
     python -I scripts/crossr2/load.py data/crossr2_stage [--rebuild] [--keep-stage] [--skip-stage]
 
-Connection: $CROSSR2_DATABASE_URL, or (if unset) read from the Railway CLI for service
-Postgres via its public TCP proxy. Credentials are never printed.
+Connection: $CROSSR2_DATABASE_URL, or (if unset) read from the Railway CLI for the service named
+by $CROSSR2_RAILWAY_SERVICE (default "Postgres") via its public TCP proxy. Credentials are never
+printed.
 
 Steps:
   1. --rebuild: drop and recreate the five schemas from db/crossr2_schema.sql (all data lost).
@@ -26,7 +27,7 @@ import psycopg
 
 ROOT = Path(__file__).resolve().parents[2]
 RAILWAY = Path.home() / ".local/railway-cli/node_modules/.bin/railway"
-SERVICE = "Postgres"
+SERVICE = os.environ.get("CROSSR2_RAILWAY_SERVICE", "Postgres")
 SCHEMAS = ("ifha", "sales", "racing", "core", "ref")
 
 
@@ -166,6 +167,7 @@ def build(conn: psycopg.Connection, folder: Path, rebuild: bool, keep_stage: boo
     print("transforming", flush=True)
     t0 = time.time()
     conn.execute((ROOT / "db/crossr2_transform.sql").read_text())
+    conn.execute((ROOT / "db/crossr2_lot_names.sql").read_text())
     conn.commit()
     print(f"  done ({time.time() - t0:.0f}s)", flush=True)
     if not keep_stage:

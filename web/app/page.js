@@ -4,12 +4,6 @@ import Link from "next/link";
 
 const FEATURES = [
   {
-    href: "/stallions",
-    title: "Stallions",
-    body: "Stud fees, sire rankings, mares bred and top progeny for every stallion on the roster.",
-    cta: "Browse stallions",
-  },
-  {
     href: "/hypomating",
     title: "Hypomating",
     body: "Enter a broodmare to see suggested stallions, the logic behind each cross, and a hypothetical foal report.",
@@ -35,11 +29,11 @@ export default function Home() {
             and sale outcomes so a mating or a catalog hip can be read as one record.
           </p>
           <div className="landing-cta">
-            <Link className="primary" href="/stallions">Browse stallions</Link>
-            <Link className="ghost" href="/hypomating">Plan a mating</Link>
+            <Link className="primary" href="/hypomating">Plan a mating</Link>
+            <Link className="ghost" href="/sales">Open the catalogs</Link>
           </div>
           <p className="landing-account">
-            New here? <Link href="/signin">Create an account</Link> to save horses to your barn.
+            New here? <Link href="/signin">Create an account</Link>.
           </p>
         </div>
         <div className="landing-art" aria-hidden="true">

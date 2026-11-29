@@ -1,4 +1,4 @@
-"""Demo sessions cannot reach historical query code, and collection stays off."""
+"""Demo sessions cannot reach historical query code."""
 
 import pytest
 from fastapi.testclient import TestClient

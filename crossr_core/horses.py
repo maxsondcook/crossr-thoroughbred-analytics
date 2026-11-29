@@ -1,24 +1,22 @@
 """Horse search, profiles, and pedigree trees as JSON."""
 import datetime
-import json
 import os
 import re
 
-import main
+import pedigree_utils
 import hypomating_engine
 
 _SEARCH_INDEX = None
-_FEE_HISTORY = None
 _MARES_HISTORY = None
 _BOOK_STATS_VERSION = None
 _RANK_TABLES_VERSION = None
 
 
 def _book_tables_version():
-    """stud_fees + breeding_seasons versions: the fee/mares caches rebuild when either moves."""
+    """breeding_seasons version: the mares-bred caches rebuild when it moves."""
     from crossr_core import sample_db
 
-    return (sample_db.table_version("stud_fees"), sample_db.table_version("breeding_seasons"))
+    return (sample_db.table_version("breeding_seasons"),)
 _BMS_RANKS = None
 _STALLION_RANK_TABLES = None
 _RANK_BY_CLEAN = None
@@ -42,14 +40,14 @@ def trim_pedigree(node, depth=0, max_depth=5):
         return None
     raw = node.get("Horse", "UNKNOWN")
     parsed = parse_horse_label(raw)
-    db_lookup = main.pedigree_tree(raw) if depth < max_depth else {}
+    db_lookup = pedigree_utils.pedigree_tree(raw) if depth < max_depth else {}
     sire = (node.get("Sire") if isinstance(node, dict) else None) or db_lookup.get("Sire")
     dam = (node.get("Dam") if isinstance(node, dict) else None) or db_lookup.get("Dam")
     return {
         "name": parsed["name"],
         "year": parsed["year"],
         "display": raw,
-        "key": main.clean_horse_name(raw),
+        "key": pedigree_utils.clean_horse_name(raw),
         "sire": trim_pedigree(sire, depth + 1, max_depth) if depth < max_depth else None,
         "dam": trim_pedigree(dam, depth + 1, max_depth) if depth < max_depth else None,
     }
@@ -70,14 +68,14 @@ def _rank_map():
     global _RANK_BY_CLEAN
     if _RANK_BY_CLEAN is None:
         _RANK_BY_CLEAN = {
-            main.clean_horse_name(name): idx
+            pedigree_utils.clean_horse_name(name): idx
             for idx, name in enumerate(hypomating_engine.RAW_RANKING_ORDER, 1)
         }
     return _RANK_BY_CLEAN
 
 
 def _stud_rank(name):
-    return _rank_map().get(main.clean_horse_name(name))
+    return _rank_map().get(pedigree_utils.clean_horse_name(name))
 
 
 def _parent_lookup():
@@ -90,7 +88,7 @@ def _parent_lookup():
     for row in sample_db.load_table("race_horses"):
         if (row.get("status") or "") == "merged":
             continue
-        key = main.clean_horse_name(row.get("name_key") or row.get("display_name") or "")
+        key = pedigree_utils.clean_horse_name(row.get("name_key") or row.get("display_name") or "")
         sire = re.sub(r"\s*\(\d{4}\)", "", (row.get("sire") or "").strip()).strip() or None
         if not key or not sire:
             continue
@@ -116,28 +114,35 @@ def parents_for(rows, year=None):
     return (hits[0][1], hits[0][2]) if hits else (None, None)
 
 
-def _load_mares_bred_2026():
-    rows = []
+def _load_recent_mares_bred(year=None):
+    """Stallions that stood at stud: on the mares-bred report for this season or last.
+    One row per stallion, from his latest season."""
     from crossr_core import sample_db
+
+    year = year or datetime.date.today().year
+    latest = {}
     for row in sample_db.load_table("breeding_seasons"):
-        if str(row.get("breeding_year") or "") != "2026":
-            continue
+        season = _intish(row.get("breeding_year"))
         name = (row.get("stallion") or "").strip()
-        if not name:
+        if not name or not season or season < year - 1 or season > year:
             continue
-        rows.append({
+        key = pedigree_utils.clean_horse_name(name)
+        if key in latest and latest[key]["season"] >= season:
+            continue
+        latest[key] = {
             "name": name,
-            "key": main.clean_horse_name(name),
+            "key": key,
+            "season": season,
             "mares_bred": _intish(row.get("mares_bred")),
             "state": (row.get("state") or "").strip() or None,
-        })
-    return rows
+        }
+    return list(latest.values())
 
 
 def _profile_by_key(profiles):
     out = {}
     for name, data in (profiles or {}).items():
-        key = main.clean_horse_name(name)
+        key = pedigree_utils.clean_horse_name(name)
         if key and key not in out:
             out[key] = (name, data)
     return out
@@ -156,17 +161,17 @@ _OFF_DUTY_RE = re.compile(r"\b(pensioned|retired|died|dead|deceased|euthani[sz]e
 
 def _off_duty(card, name=None, overrides=None):
     """Pensioned, retired or dead: a recorded status change (stallion_status_overrides), else the
-    stud card's status, fee text or notes (same rule as identity.classify)."""
+    stud card's status or notes (same rule as identity.classify)."""
     from crossr_core import stallion_status
 
     if name and stallion_status.off_duty(name, _intish((card or {}).get("Year Born")), overrides):
         return True
-    text = " ".join(str((card or {}).get(k) or "") for k in ("Status", "Stud Fee Display", "Notes"))
+    text = " ".join(str((card or {}).get(k) or "") for k in ("Status", "Notes"))
     return bool(_OFF_DUTY_RE.search(text))
 
 
 def _on_current_card(card, name=None, overrides=None, scope="north_america", year=None):
-    """On the current register: a card for this or last season (fee may be private), standing in
+    """On the current register: a card for this or last season, standing in
     North America unless the registry scope is "world"."""
     from crossr_core.identity import stands_in_north_america
 
@@ -179,32 +184,33 @@ def _on_current_card(card, name=None, overrides=None, scope="north_america", yea
 
 def build_stallion_roster(profiles=None):
     """The stallion registry: every stallion on a current stud card (North America, or the world
-    with CROSSR_STALLION_SCOPE=world), plus every stallion reported bred to mares in 2026, less
+    with CROSSR_STALLION_SCOPE=world), plus every stallion reported bred to mares this season or
+    last (Jockey Club mares-bred report), less
     any that are pensioned, retired or dead.
     Profile/CSV parents only; no pedigree scans."""
     global _STALLION_ROSTER
     from crossr_core import sample_db as _sdb
 
-    # Rebuild when a source table changes (new mares-bred report, fees), not only at startup.
+    # Rebuild when a source table changes (a new mares-bred report), not only at startup.
     from crossr_core import stallion_status
 
     scope = stallion_status.scope()
-    version = tuple(_sdb.table_version(t) for t in ("breeding_seasons", "stud_fees", "stallion_rankings",
+    version = tuple(_sdb.table_version(t) for t in ("breeding_seasons", "stallion_rankings",
                                                        stallion_status.TABLE)) + (scope,)
     if _STALLION_ROSTER is not None and _STALLION_ROSTER[0] == version:
         return _STALLION_ROSTER[1]
-    profiles = profiles if profiles is not None else main.load_master_profiles()
+    profiles = profiles if profiles is not None else pedigree_utils.load_master_profiles()
     by_profile = _profile_by_key(profiles)
     parents = _parent_lookup()
     ranks = _rank_map()
     roster = []
-    mares_bred = _load_mares_bred_2026()
+    mares_bred = _load_recent_mares_bred()
     bred_keys = {row["key"] for row in mares_bred}
     # Current stud cards (this or last season; overseas too when the scope is "world") that no
-    # 2026 mares-bred report lists: new stallions, late reports, private books.
+    # recent mares-bred report lists: new stallions, late reports, private books.
     overrides = stallion_status.overrides()
     for name in profiles:
-        key = main.clean_horse_name(name)
+        key = pedigree_utils.clean_horse_name(name)
         if key and key not in bred_keys and _on_current_card(profiles[name], name, overrides, scope):
             bred_keys.add(key)
             mares_bred.append({"name": name, "key": key, "mares_bred": None, "state": None})
@@ -215,9 +221,6 @@ def build_stallion_roster(profiles=None):
         display, data = by_profile.get(key, (row["name"], {}))
         if _off_duty(data, display or row["name"], overrides):
             continue
-        fee = (data or {}).get("Stud Fee", 0)
-        fee_n = fee if isinstance(fee, int) else _fee_num(fee)
-        fee_n = int(fee_n or 0)
         stud_year = (data or {}).get("Stud Duty Year") or 0
         try:
             stud_year = int(stud_year)
@@ -234,16 +237,12 @@ def build_stallion_roster(profiles=None):
             "crop": crop_l,
             "major_wins": (data or {}).get("Major Wins", ""),
         }
-        fee_display = (data or {}).get("Stud Fee Display") if fee_n > 0 else None
-        fee_display = fee_display or (f"${fee_n:,}" if fee_n > 0 else "Private / N/A")
         roster.append({
             "name": display or row["name"],
             "key": key,
             "sire": sire,
             "dam": dam,
             "farm": farm_title,
-            "stud_fee": fee_display,
-            "stud_fee_num": fee_n,
             "year_foaled": _roster_foal_year(display or row["name"], data, stud_year),
             "entered_stud": stud_year,
             "rank": rank if rank is not None else 9999,
@@ -295,13 +294,6 @@ def stallion_badge(stallion):
     return crop
 
 
-def _fee_num(raw):
-    try:
-        return int(str(raw).replace(",", "").replace("$", ""))
-    except (TypeError, ValueError):
-        return 0
-
-
 _EARNINGS = None
 
 
@@ -322,7 +314,7 @@ def _progeny_earnings_lookup():
         import placeholder_store
 
         for row in placeholder_store.load_table("graded_stakes_winners"):
-            name = main.clean_horse_name(row.get("horse_name") or "")
+            name = pedigree_utils.clean_horse_name(row.get("horse_name") or "")
             purse = _intish(row.get("purse"))
             if name and purse:
                 earn[name] = earn.get(name, 0) + purse
@@ -378,7 +370,6 @@ def career_earnings(names, sire_name=None):
     unambiguous: same sire as ``sire_name``, or the only horse of that name.
     Horses whose race record hasn't been collected get no entry (shown as "—").
     """
-    from crossr_core import sample_db
 
     names = [n for n in dict.fromkeys(names or []) if n]
     if not names:
@@ -386,15 +377,15 @@ def career_earnings(names, sire_name=None):
     key_to_clean = {}
     for name in names:
         for key in _race_name_keys([name]):
-            key_to_clean.setdefault(key, main.clean_horse_name(name))
+            key_to_clean.setdefault(key, pedigree_utils.clean_horse_name(name))
     table = _career_earnings_table()
     rows = [(key, *rec) for key in key_to_clean for rec in table.get(key, ())]
-    sire_clean = main.clean_horse_name(re.sub(r"\s*\(\d{4}\)", "", sire_name or ""))
+    sire_clean = pedigree_utils.clean_horse_name(re.sub(r"\s*\(\d{4}\)", "", sire_name or ""))
     by_name = {}
     for name_key, sire, foal_year, earnings in rows:
         clean = key_to_clean.get(name_key)
         if clean:
-            by_name.setdefault(clean, []).append((main.clean_horse_name(sire or ""), foal_year, int(earnings or 0)))
+            by_name.setdefault(clean, []).append((pedigree_utils.clean_horse_name(sire or ""), foal_year, int(earnings or 0)))
     out = {}
     for clean, cands in by_name.items():
         same_sire = [c for c in cands if sire_clean and c[0] == sire_clean]
@@ -418,7 +409,7 @@ def _race_index():
         for row in sample_db.load_table("race_horses"):
             if (row.get("status") or "") != "ok":
                 continue
-            key = main.clean_horse_name(row.get("name_key") or row.get("display_name") or "")
+            key = pedigree_utils.clean_horse_name(row.get("name_key") or row.get("display_name") or "")
             if key:
                 horses.setdefault(key, []).append((row.get("id"), _intish(row.get("foal_year")) or None))
         seasons = {}
@@ -429,7 +420,7 @@ def _race_index():
 
 
 def _pedigree_foal_year(name):
-    entry = main.PEDIGREE_DATABASE.get(main.clean_horse_name(name or "")) or {}
+    entry = pedigree_utils.PEDIGREE_DATABASE.get(pedigree_utils.clean_horse_name(name or "")) or {}
     found = re.search(r"\((\d{4})\)", str(entry.get("Horse") or ""))
     return int(found.group(1)) if found else None
 
@@ -440,7 +431,7 @@ def _race_name_keys(names):
 
     keys = []
     for name in names:
-        for key in (main.clean_horse_name(name or ""), sample_db.name_key(name or "")):
+        for key in (pedigree_utils.clean_horse_name(name or ""), sample_db.name_key(name or "")):
             if key and key not in keys:
                 keys.append(key)
     return keys
@@ -573,7 +564,7 @@ def race_results_for(name, foal_year=None, aliases=()):
         rows, wins, starts = _race_results_pg(pg, [name, *aliases], born)
     else:
         horses, seasons = _race_index()
-        matches = [m for m in horses.get(main.clean_horse_name(name or ""), []) if m[1] == born]
+        matches = [m for m in horses.get(pedigree_utils.clean_horse_name(name or ""), []) if m[1] == born]
         rows, wins, starts = [], [], []
         for row in seasons.get(matches[0][0], []) if matches else []:
             year = _intish(row.get("year"))
@@ -597,7 +588,7 @@ def _title(text):
     """str.title() that keeps a possessive 's lower-case ("Banker's Gold", not "Banker'S")
     and two-letter state codes upper-case ("Farm, KY", not "Farm, Ky")."""
     out = re.sub(r"(?<=[A-Za-z])'S\b", "'s", str(text or "").title())
-    out = re.sub(r"(,\s*)([A-Za-z]{2})$", lambda m: m.group(1) + m.group(2).upper(), out)
+    out = re.sub(r"(^|,\s*)([A-Za-z]{2})$", lambda m: m.group(1) + m.group(2).upper(), out)
     # three-letter country codes too ("Arrow Stud, JPN", not "Jpn")
     return re.sub(r"(,\s*)(JPN|IRE|GBR|ENG|FRA|GER|ITY|AUS|ARG|BRZ|CHI|URU|PER|KOR|UAE|SAF|USA|CAN)$",
                   lambda m: m.group(1) + m.group(2).upper(), out, flags=re.I)
@@ -607,15 +598,15 @@ _CLASS_ORDER = {"MG1W": 0, "G1W": 1, "MGSW": 2, "G2W": 3, "G3W": 4, "MSW": 5, "S
 
 def top_progeny_for_sire(sire_name, limit=None):
     """Every black-type winner by this sire, best class first, then earnings (no cap by default)."""
-    payload = hypomating_engine.top_crosses_payload(main.PEDIGREE_DATABASE, sire_name, limit=None)
+    payload = hypomating_engine.top_crosses_payload(pedigree_utils.PEDIGREE_DATABASE, sire_name, limit=None)
     names = [w["name"] for cross in payload.get("crosses", []) for w in cross.get("winners", [])]
-    names += [h_name for h_name, _, _ in _race_horse_progeny().get(main.clean_horse_name(sire_name), {}).values()]
+    names += [h_name for h_name, _, _ in _race_horse_progeny().get(pedigree_utils.clean_horse_name(sire_name), {}).values()]
     earn_lookup = career_earnings(names, sire_name)
     rows = []
     for cross in payload.get("crosses", []):
         for w in cross.get("winners", []):
             name = w["name"]
-            earnings = earn_lookup.get(main.clean_horse_name(name)) or 0
+            earnings = earn_lookup.get(pedigree_utils.clean_horse_name(name)) or 0
             rows.append({
                 "name": name,
                 "sex": "",
@@ -626,8 +617,8 @@ def top_progeny_for_sire(sire_name, limit=None):
                 "earnings_display": f"${earnings:,}" if earnings else None,
             })
     # Winners without a full pedigree record: race_horses also names each horse's sire.
-    seen = {main.clean_horse_name(row["name"]) for row in rows}
-    target = main.clean_horse_name(sire_name)
+    seen = {pedigree_utils.clean_horse_name(row["name"]) for row in rows}
+    target = pedigree_utils.clean_horse_name(sire_name)
     summaries = hypomating_engine.build_horse_summaries(hypomating_engine.load_stakes_data())
     for clean_h, (h_name, dam, damsire) in _race_horse_progeny().get(target, {}).items():
         h = summaries.get(h_name)
@@ -669,15 +660,15 @@ def _race_horse_progeny():
         return _RACE_HORSE_PROGENY[1]
     wanted = {}
     for h_name, h in summaries.items():
-        wanted.setdefault(main.clean_horse_name(h_name), []).append((h_name, str(h.get("foaling_year") or "")))
+        wanted.setdefault(pedigree_utils.clean_horse_name(h_name), []).append((h_name, str(h.get("foaling_year") or "")))
     out = {}
     for row in sample_db.load_table("race_horses"):
         # Only fetched Equibase profiles: queued / failed rows hold catalog fragments, not parents.
         if (row.get("status") or "") != "ok":
             continue
         sire = (row.get("sire") or "").strip()
-        clean_h = main.clean_horse_name(row.get("name_key") or row.get("display_name") or "")
-        if not sire or clean_h not in wanted or clean_h == main.clean_horse_name(sire):
+        clean_h = pedigree_utils.clean_horse_name(row.get("name_key") or row.get("display_name") or "")
+        if not sire or clean_h not in wanted or clean_h == pedigree_utils.clean_horse_name(sire):
             continue
         foal_year = str(row.get("foal_year") or "")
         candidates = wanted[clean_h]
@@ -686,13 +677,13 @@ def _race_horse_progeny():
             match = candidates[0][0]
         if match is None:
             continue
-        out.setdefault(main.clean_horse_name(sire), {})[clean_h] = (match, row.get("dam"), row.get("damsire"))
+        out.setdefault(pedigree_utils.clean_horse_name(sire), {})[clean_h] = (match, row.get("dam"), row.get("damsire"))
     _RACE_HORSE_PROGENY = (version, out)
     return out
 
 
 def parent_names(search_name):
-    tree = main.pedigree_tree(search_name)
+    tree = pedigree_utils.pedigree_tree(search_name)
     if not tree:
         return None, None
     sire = tree.get("Sire") or {}
@@ -713,8 +704,8 @@ def _horse_id(node):
         raw = str(node.get("Horse") or "").strip()
     if not raw or "UNKNOWN" in raw.upper():
         return ""
-    clean = main.clean_horse_name(raw)
-    year = main.foaling_year(raw)
+    clean = pedigree_utils.clean_horse_name(raw)
+    year = pedigree_utils.foaling_year(raw)
     return f"{clean}|{year}" if year else clean
 
 
@@ -739,7 +730,7 @@ def _parents_of(node, cache):
     dam = node.get("Dam") if isinstance(node, dict) else None
     if not _as_pedigree_node(sire) or not _as_pedigree_node(dam):
         raw = node.get("Horse") if isinstance(node, dict) else ""
-        looked = main.pedigree_tree(raw) or {}
+        looked = pedigree_utils.pedigree_tree(raw) or {}
         sire = sire or looked.get("Sire")
         dam = dam or looked.get("Dam")
     pair = (_as_pedigree_node(sire), _as_pedigree_node(dam))
@@ -756,12 +747,12 @@ def _hypo_tree(name):
         db = hypofoals_manager.load_hypo_database()
     except Exception:
         return None
-    want = main.clean_horse_name(str(name).replace("×", "x"))
+    want = pedigree_utils.clean_horse_name(str(name).replace("×", "x"))
     for key, tree in (db or {}).items():
         if not isinstance(tree, dict):
             continue
         labels = [tree.get("Horse") or "", key, str(key).replace(" x ", " x ")]
-        if any(main.clean_horse_name(str(label).replace("×", "x")) == want for label in labels if label):
+        if any(pedigree_utils.clean_horse_name(str(label).replace("×", "x")) == want for label in labels if label):
             return tree
     return None
 
@@ -773,8 +764,8 @@ def resolve_pedigree_tree(name=None, tree=None, sire=None, dam=None, damsire=Non
             return _from_trimmed(tree)
         return tree
     if sire or dam:
-        sire_tree = main.pedigree_tree(sire) if sire else {}
-        dam_tree = main.pedigree_tree(dam) if dam else {}
+        sire_tree = pedigree_utils.pedigree_tree(sire) if sire else {}
+        dam_tree = pedigree_utils.pedigree_tree(dam) if dam else {}
         if not isinstance(dam_tree, dict) or not dam_tree:
             dam_tree = {"Horse": dam or "UNKNOWN"}
         elif "Horse" not in dam_tree and dam:
@@ -782,7 +773,7 @@ def resolve_pedigree_tree(name=None, tree=None, sire=None, dam=None, damsire=Non
         if damsire and isinstance(dam_tree, dict) and not (
             isinstance(dam_tree.get("Sire"), dict) and dam_tree.get("Sire", {}).get("Horse")
         ):
-            damsire_tree = main.pedigree_tree(damsire) if damsire else {}
+            damsire_tree = pedigree_utils.pedigree_tree(damsire) if damsire else {}
             dam_tree = {
                 **dam_tree,
                 "Sire": damsire_tree if isinstance(damsire_tree, dict) and damsire_tree else {"Horse": damsire},
@@ -794,7 +785,7 @@ def resolve_pedigree_tree(name=None, tree=None, sire=None, dam=None, damsire=Non
         }
     if not name:
         return None
-    hit = main.pedigree_tree(name)
+    hit = pedigree_utils.pedigree_tree(name)
     if hit:
         return hit
     hypo = _hypo_tree(name)
@@ -974,22 +965,22 @@ def pedigree_similarity(
 
 def _same_dam_stakes_rows(dam_name, reference_tree=None, exclude_names=None):
     """Stakes winners out of the same dam (any sire) — e.g. Tiztastic for a Keesha yearling."""
-    dam_key = main.clean_horse_name(dam_name or "")
+    dam_key = pedigree_utils.clean_horse_name(dam_name or "")
     if not dam_key:
         return []
-    exclude = {main.clean_horse_name(n) for n in (exclude_names or set()) if n}
+    exclude = {pedigree_utils.clean_horse_name(n) for n in (exclude_names or set()) if n}
     try:
         summaries = hypomating_engine.build_horse_summaries(hypomating_engine.load_stakes_data())
     except Exception:
         return []
     rows = []
-    parents = hypomating_engine.winner_parents(main.PEDIGREE_DATABASE, summaries)
+    parents = hypomating_engine.winner_parents(pedigree_utils.PEDIGREE_DATABASE, summaries)
     for h_name, h in summaries.items():
-        clean_h = main.clean_horse_name(h_name)
+        clean_h = pedigree_utils.clean_horse_name(h_name)
         if not clean_h or clean_h in exclude or clean_h not in parents:
             continue
         sire, dam, damsire = parents[clean_h]
-        if main.clean_horse_name(dam) != dam_key:
+        if pedigree_utils.clean_horse_name(dam) != dam_key:
             continue
         sim = pedigree_similarity(a_tree=reference_tree, b=h_name) if reference_tree else None
         rows.append({
@@ -1021,15 +1012,15 @@ def _cross_index():
     if _CROSS_INDEX is not None and _CROSS_INDEX[0] == version:
         return _CROSS_INDEX[1]
     index = {}
-    names = {main.clean_horse_name(h): h for h in summaries}
-    for clean_h, (sire, dam, damsire) in hypomating_engine.winner_parents(main.PEDIGREE_DATABASE, summaries).items():
+    names = {pedigree_utils.clean_horse_name(h): h for h in summaries}
+    for clean_h, (sire, dam, damsire) in hypomating_engine.winner_parents(pedigree_utils.PEDIGREE_DATABASE, summaries).items():
         if sire and damsire and clean_h in names:
-            key = (main.clean_horse_name(sire), main.clean_horse_name(damsire))
+            key = (pedigree_utils.clean_horse_name(sire), pedigree_utils.clean_horse_name(damsire))
             index.setdefault(key, {})[clean_h] = (names[clean_h], dam, damsire)
     for sire_key, winners in progeny.items():
         for clean_h, (h_name, dam, damsire) in winners.items():
             if damsire:
-                index.setdefault((sire_key, main.clean_horse_name(damsire)), {}).setdefault(clean_h, (h_name, dam, damsire))
+                index.setdefault((sire_key, pedigree_utils.clean_horse_name(damsire)), {}).setdefault(clean_h, (h_name, dam, damsire))
     _CROSS_INDEX = (version, index)
     return index
 
@@ -1042,10 +1033,10 @@ def _standing_sons(sire_key, profiles):
         parents = _parent_lookup()
         index = {}
         for name in profiles:
-            clean = main.clean_horse_name(name)
+            clean = pedigree_utils.clean_horse_name(name)
             sire = parents_for(parents.get(clean), _intish((profiles.get(name) or {}).get("Year Born")))[0]
             if sire and hypomating_engine.get_profile_meta(name, profiles)["is_active"]:
-                index.setdefault(main.clean_horse_name(sire), []).append(name)
+                index.setdefault(pedigree_utils.clean_horse_name(sire), []).append(name)
         _SONS_INDEX = (id(profiles), len(profiles), index)
     return index.get(sire_key, [])
 
@@ -1054,7 +1045,7 @@ def _sire_of(name):
     sire, _ = parent_names(name)
     if not sire:
         year = re.search(r"\((\d{4})\)", name or "")
-        sire = parents_for(_parent_lookup().get(main.clean_horse_name(name or "")), year and year.group(1))[0]
+        sire = parents_for(_parent_lookup().get(pedigree_utils.clean_horse_name(name or "")), year and year.group(1))[0]
     return sire
 
 
@@ -1086,21 +1077,21 @@ def similar_cross_rows(
     summaries = hypomating_engine.build_horse_summaries(hypomating_engine.load_stakes_data())
     earn_lookup = career_earnings(list(summaries), sire_name)
     sire_display = re.sub(r"\s*\(\d{4}\)", "", sire_name or "").strip()
-    sire_key = main.clean_horse_name(sire_name)
+    sire_key = pedigree_utils.clean_horse_name(sire_name)
 
     damsire = reference_damsire
     if not damsire and reference_dam:
-        damsire = hypomating_engine.get_mare_sire_from_pedigree(main.pedigree_tree(reference_dam) or {})
+        damsire = hypomating_engine.get_mare_sire_from_pedigree(pedigree_utils.pedigree_tree(reference_dam) or {})
     if not damsire and isinstance(ref, dict):
         damsire = hypomating_engine.get_mare_sire_from_pedigree(ref.get("Dam") or {})
-    damsire_key = main.clean_horse_name(damsire or "")
+    damsire_key = pedigree_utils.clean_horse_name(damsire or "")
     damsire_display = _title(re.sub(r"\s*\(\d{4}\)", "", damsire or "").strip())
 
-    rows, seen = [], {main.clean_horse_name(reference_name or "")} - {""}
+    rows, seen = [], {pedigree_utils.clean_horse_name(reference_name or "")} - {""}
 
     def add(h_name, dam, row_damsire, relation, tier, source="sire_cross"):
         # source: sire_cross (same sire; feeds Auction History), sire_line, same_dam.
-        key = main.clean_horse_name(h_name or "")
+        key = pedigree_utils.clean_horse_name(h_name or "")
         h = summaries.get(h_name) or {}
         if not key or key in seen or not h.get("status"):
             return
@@ -1127,7 +1118,7 @@ def similar_cross_rows(
         for h_name, dam, row_ds in sorted(
             winners.values(),
             key=lambda w: (class_rank.get((summaries.get(w[0]) or {}).get("status"), 9),
-                           -(earn_lookup.get(main.clean_horse_name(w[0])) or 0)),
+                           -(earn_lookup.get(pedigree_utils.clean_horse_name(w[0])) or 0)),
         ):
             add(h_name, dam, row_ds, relation, tier, source)
 
@@ -1141,9 +1132,9 @@ def similar_cross_rows(
             price = "" if price.strip().upper() in ("N/A", "NA", "-") else price
             where = " ".join(x for x in (sale.get("sale_title"), str(sale.get("sale_year") or "")) if x)
             name = sale.get("name") or ""
-            if main.clean_horse_name(name) in seen:
+            if pedigree_utils.clean_horse_name(name) in seen:
                 continue
-            seen.add(main.clean_horse_name(name))
+            seen.add(pedigree_utils.clean_horse_name(name))
             rows.append({
                 "name": name,
                 "broodmare_sire": damsire_display or None,
@@ -1163,18 +1154,18 @@ def similar_cross_rows(
 
     if damsire_key and sire_key:
         grandsire = _sire_of(sire_name)
-        grandsire_key = main.clean_horse_name(grandsire or "")
+        grandsire_key = pedigree_utils.clean_horse_name(grandsire or "")
         grandsire_display = re.sub(r"\s*\(\d{4}\)", "", grandsire or "").strip()
         if grandsire_key:
             cross_tier(grandsire_key, f"Sire's sire: {grandsire_display} x {damsire_display} mare", 2, "sire_line")
-            book = profiles if profiles is not None else main.load_master_profiles()
+            book = profiles if profiles is not None else pedigree_utils.load_master_profiles()
             for son in _standing_sons(grandsire_key, book):
-                son_key = main.clean_horse_name(son)
+                son_key = pedigree_utils.clean_horse_name(son)
                 if son_key != sire_key:
                     cross_tier(son_key, f"Son of {grandsire_display}: {son} x {damsire_display} mare", 3, "sire_line")
 
     # The sire's other stakes winners, most similar to this foal first.
-    payload = hypomating_engine.top_crosses_payload(main.PEDIGREE_DATABASE, sire_name, limit=None)
+    payload = hypomating_engine.top_crosses_payload(pedigree_utils.PEDIGREE_DATABASE, sire_name, limit=None)
     others = []
     for cross in payload.get("crosses") or []:
         for winner in cross.get("winners") or []:
@@ -1203,12 +1194,12 @@ def _active_stallions(profiles):
     from crossr_core import sample_db, stallion_status
 
     key = (id(profiles), len(profiles), datetime.date.today(),
-           tuple(sample_db.table_version(t) for t in ("stud_fees", "stallion_rankings", stallion_status.TABLE)))
+           tuple(sample_db.table_version(t) for t in ("breeding_seasons", "stallion_rankings", stallion_status.TABLE)))
     if _ACTIVE_STALLIONS[0] == key:
         return _ACTIVE_STALLIONS[1]
     out = []
     for name in profiles.keys():
-        clean = main.clean_horse_name(name)
+        clean = pedigree_utils.clean_horse_name(name)
         if not clean:
             continue
         meta = hypomating_engine.get_profile_meta(name, profiles)
@@ -1221,11 +1212,11 @@ def _active_stallions(profiles):
 def similar_active_stallions(reference_tree, profiles=None, exclude_names=None, limit=25):
     """Active stallions from placeholderdatabase/stallion_stats.csv ranked by pedigree similarity.
 
-    Order: most similar first, then stud fee ascending. Rank/fee from stallion_stats.csv;
-    identity/similarity via pedigrees_database (main.PEDIGREE_DATABASE).
+    Order: most similar first, then rank. Rank from the sire lists;
+    identity/similarity via pedigrees_database (pedigree_utils.PEDIGREE_DATABASE).
     """
-    profiles = profiles if profiles is not None else main.load_master_profiles()
-    exclude = {main.clean_horse_name(n) for n in (exclude_names or set()) if n}
+    profiles = profiles if profiles is not None else pedigree_utils.load_master_profiles()
+    exclude = {pedigree_utils.clean_horse_name(n) for n in (exclude_names or set()) if n}
     if not reference_tree or not _horse_id(reference_tree):
         return []
     rows = []
@@ -1241,13 +1232,14 @@ def similar_active_stallions(reference_tree, profiles=None, exclude_names=None, 
             "similarity": percent,
             "similarity_label": (sim or {}).get("label"),
             "rank": meta.get("rank") or "N/A",
-            "stud_fee": meta.get("fee_str") or "$0",
-            "fee_num": meta.get("fee_num") or 0,
         })
+
+    def _rank(r):
+        return int(r["rank"]) if str(r.get("rank")).isdigit() else 10 ** 6
+
     rows.sort(key=lambda r: (
         -(r["similarity"] if r["similarity"] is not None else -1),
-        # Ties: the more established stallion (higher fee) first.
-        -(r.get("fee_num") or 0),
+        _rank(r),  # ties: the better-ranked stallion first
         (r.get("name") or "").lower(),
     ))
     return rows[:limit]
@@ -1263,13 +1255,13 @@ def breeding_panel(search_name, profiles=None, limit=10):
     """
     from crossr_core import identity
 
-    profiles = profiles if profiles is not None else main.load_master_profiles()
-    hit = main.lookup_pedigree(search_name)
+    profiles = profiles if profiles is not None else pedigree_utils.load_master_profiles()
+    hit = pedigree_utils.lookup_pedigree(search_name)
     if hit.get("ambiguous"):
         return {"kind": "none", "reason": "ambiguous", "years": hit.get("years") or [], "rows": []}
     tree = hit.get("tree") if isinstance(hit.get("tree"), dict) else None
-    clean = main.clean_horse_name(search_name)
-    card_name = next((k for k in profiles if main.clean_horse_name(k) == clean), None)
+    clean = pedigree_utils.clean_horse_name(search_name)
+    card_name = next((k for k in profiles if pedigree_utils.clean_horse_name(k) == clean), None)
     facts = identity.horse_facts(search_name, tree)
     card = profiles.get(card_name) if card_name else None
     if card and not identity.card_matches(card_name, card, facts)[0]:
@@ -1278,7 +1270,7 @@ def breeding_panel(search_name, profiles=None, limit=10):
 
     if kind in ("racing_female", "broodmare"):
         mare = (tree or {}).get("Horse") or search_name
-        result = hypomating_engine.suggest_matings(main.PEDIGREE_DATABASE, profiles, mare)
+        result = hypomating_engine.suggest_matings(pedigree_utils.PEDIGREE_DATABASE, profiles, mare)
         if result.get("error"):
             return {"kind": "suggested_stallions", "rows": [], "reason": result.get("error")}
         rows = []
@@ -1287,8 +1279,6 @@ def breeding_panel(search_name, profiles=None, limit=10):
             rows.append({
                 "name": s.get("name"),
                 "location": str((profiles.get(s.get("name")) or {}).get("Farm") or "").strip() or None,
-                "stud_fee": s.get("stud_fee"),
-                "fee_num": s.get("fee_num") or 0,
                 "rank": s.get("rank") if str(s.get("rank") or "").upper() not in ("", "N/A") else None,
                 "evidence": len(crosses) + len(s.get("cross_meta") or []),
                 "best_class": next((c.get("status") for c in crosses if c.get("status")), None),
@@ -1314,13 +1304,13 @@ def _add_nick_reasons(crosses, sire, dam):
     The nick is the sire over the mare's sire (the foal's broodmare sire): a winner
     out of a mare by that same horse, or by a horse from his sire line, repeats it.
     """
-    dam_tree = main.pedigree_tree(dam) or {}
+    dam_tree = pedigree_utils.pedigree_tree(dam) or {}
     damsire = hypomating_engine.get_mare_sire_from_pedigree(dam_tree)
     line = hypomating_engine.get_sire_line_ancestry(damsire, node=dam_tree.get("Sire")) if damsire else []
     ds_display = _title(re.sub(r"\s*\(\d{4}\)", "", damsire or "").strip())
     sire_display = _title(re.sub(r"\s*\(\d{4}\)", "", sire or "").strip())
     for row in crosses:
-        row_ds = main.clean_horse_name(row.get("broodmare_sire") or "")
+        row_ds = pedigree_utils.clean_horse_name(row.get("broodmare_sire") or "")
         label = row.get("similarity_label")
         if label and label != "Same sire":  # siblings / same dam say more than the nick
             row["nick"] = label
@@ -1343,9 +1333,9 @@ def _nick_auctions(crosses):
 
     picked = [row for row in crosses if (row.get("similarity") or 0) > 50]
     sales = sales_svc.auctions_for_horses(picked)
-    reasons = {main.clean_horse_name(row.get("name") or ""): row.get("nick") for row in picked}
+    reasons = {pedigree_utils.clean_horse_name(row.get("name") or ""): row.get("nick") for row in picked}
     for sale in sales:
-        sale["nick"] = reasons.get(main.clean_horse_name(sale.get("name") or ""))
+        sale["nick"] = reasons.get(pedigree_utils.clean_horse_name(sale.get("name") or ""))
     return sales
 
 
@@ -1356,19 +1346,18 @@ def enrich_hypofoal_report(result, sire, dam, profiles=None):
     2. female_family — dam line from pedigree DB + graded_stakes_winners.csv statuses
     3. similar_crosses — graded_stakes_winners.csv + pedigree DB similarity
     4. auction_history — sale_results.csv matched to those crosses
-    5. similar_stallions — stallion_stats.csv ranks/fees + pedigree similarity
+    5. similar_stallions — sire-list ranks + pedigree similarity
     """
-    import crossr_core.sales as sales_svc
 
-    profiles = profiles if profiles is not None else main.load_master_profiles()
+    profiles = profiles if profiles is not None else pedigree_utils.load_master_profiles()
     raw_ped = result.get("pedigree")
     # build_hypo_report returns Horse/Sire/Dam tree before trim; tolerate either shape
     if isinstance(raw_ped, dict) and raw_ped.get("name") and not raw_ped.get("Horse"):
         # already trimmed — rebuild raw from sire/dam for family/crosses
         raw_ped = {
             "Horse": result.get("foal_name") or f"{sire} x {dam}",
-            "Sire": main.pedigree_tree(sire) or {"Horse": sire},
-            "Dam": main.pedigree_tree(dam) or {"Horse": dam},
+            "Sire": pedigree_utils.pedigree_tree(sire) or {"Horse": sire},
+            "Dam": pedigree_utils.pedigree_tree(dam) or {"Horse": dam},
         }
     trimmed = trim_pedigree(raw_ped) if raw_ped else None
     result["pedigree"] = trimmed
@@ -1408,11 +1397,11 @@ def _year_only(value):
 
 
 def profile_lookup(profiles):
-    return {main.clean_horse_name(key): data for key, data in (profiles or {}).items()}
+    return {pedigree_utils.clean_horse_name(key): data for key, data in (profiles or {}).items()}
 
 
 def sire_height(sire_name, lookup):
-    data = (lookup or {}).get(main.clean_horse_name(sire_name or ""))
+    data = (lookup or {}).get(pedigree_utils.clean_horse_name(sire_name or ""))
     if not data:
         return None
     return _clean_attr(data.get("Height"))
@@ -1421,7 +1410,7 @@ def sire_height(sire_name, lookup):
 def _profile_for(name, profiles):
     if not name or not profiles:
         return None
-    return profile_lookup(profiles).get(main.clean_horse_name(name))
+    return profile_lookup(profiles).get(pedigree_utils.clean_horse_name(name))
 
 
 def _sire_class(sire_name, profile):
@@ -1456,7 +1445,7 @@ def catalog_pedigree(name=None, year=None, sire=None, dam=None, damsire=None):
     tree = _catalog_pedigree_raw(name=name, year=year, sire=sire, dam=dam, damsire=damsire)
     if not isinstance(tree, dict):
         return tree
-    return fill_gaps(tree, CATALOG_GENERATIONS, main.pedigree_tree, main.clean_horse_name)
+    return fill_gaps(tree, CATALOG_GENERATIONS, pedigree_utils.pedigree_tree, pedigree_utils.clean_horse_name)
 
 
 def _catalog_pedigree_raw(name=None, year=None, sire=None, dam=None, damsire=None):
@@ -1470,59 +1459,12 @@ def _catalog_pedigree_raw(name=None, year=None, sire=None, dam=None, damsire=Non
     lookup = label
     if year_s and label and not re.search(r"\(\d{4}\)", label) and not _is_catalog_placeholder(label):
         lookup = f"{label} ({year_s})"
-    direct = main.pedigree_tree(lookup) if lookup and not _is_catalog_placeholder(label) else None
+    direct = pedigree_utils.pedigree_tree(lookup) if lookup and not _is_catalog_placeholder(label) else None
     if not direct and label and label != lookup and not _is_catalog_placeholder(label):
-        direct = main.pedigree_tree(label)
+        direct = pedigree_utils.pedigree_tree(label)
     if isinstance(direct, dict) and direct.get("Sire"):
         return direct
     return resolve_pedigree_tree(name=lookup or label, sire=sire, dam=dam, damsire=damsire)
-
-
-def _fee_amount(raw):
-    if isinstance(raw, (int, float)) and raw > 0:
-        return int(raw)
-    digits = "".join(ch for ch in str(raw or "") if ch.isdigit())
-    try:
-        return int(digits) if digits else 0
-    except ValueError:
-        return 0
-
-
-def expected_market_value(
-    sire_name=None,
-    profiles=None,
-    sire_profile=None,
-    *,
-    sex=None,
-    sold_as=None,
-    dam=None,
-    name=None,
-    damsire=None,
-    covering_sire=None,
-    catalog_title=None,
-    sale_year=None,
-    birth_year=None,
-    catalog_default_kind=None,
-):
-    """Expected Market Value from empirical fee-band sales / ValueProjector fallback."""
-    from crossr_core import projections as proj_svc
-
-    profile = sire_profile if sire_profile is not None else _profile_for(sire_name, profiles or {})
-    bundled = proj_svc.project_lot_market(
-        sire=sire_name or "",
-        sex=sex or "",
-        sold_as=sold_as or "",
-        catalog_title=catalog_title or "",
-        sire_profile=profile,
-        dam=dam or "",
-        name=name or "",
-        damsire=damsire or "",
-        covering_sire=covering_sire or "",
-        sale_year=sale_year,
-        birth_year=birth_year,
-        catalog_default_kind=catalog_default_kind,
-    )
-    return bundled["expected_market"]
 
 
 def sale_workspace(
@@ -1544,8 +1486,6 @@ def sale_workspace(
     hip_pct=None,
 ):
     """Pedigree, female family, similar crosses for one sale horse. Physical stays blank."""
-    from crossr_core import projections as proj_svc
-
     profiles = profiles or {}
     year_s = _year_only(year)
     tree = catalog_pedigree(name=name, year=year, sire=sire, dam=dam, damsire=damsire)
@@ -1559,21 +1499,6 @@ def sale_workspace(
         profiles=profiles or None,
     ) if sire else []
     sire_profile = _profile_for(sire, profiles)
-    market = proj_svc.project_lot_market(
-        {"hip_pct": hip_pct} if hip_pct is not None else None,
-        sire=sire or "",
-        sex=sex or "",
-        sold_as=sold_as or "",
-        catalog_title=catalog_title or "",
-        sire_profile=sire_profile,
-        dam=dam or "",
-        name=name or "",
-        damsire=damsire or "",
-        covering_sire=covering_sire or "",
-        sale_year=sale_year,
-        birth_year=birth_year if birth_year is not None else year,
-        catalog_default_kind=catalog_default_kind,
-    )
     return {
         "year": year_s,
         "pedigree": trim_pedigree(tree) if tree else None,
@@ -1581,8 +1506,6 @@ def sale_workspace(
         "similar_crosses": crosses,
         "sire_class": _sire_class(sire, sire_profile),
         "dam_class": family[0].get("status") if family else None,
-        "expected_market": market["expected_market"],
-        "market_prediction": market["market_prediction"],
         # Sales Physical panel is intentionally a blank placeholder.
         "physical": None,
     }
@@ -1661,26 +1584,19 @@ def list_stallions(
     q="",
     sort="rank",
     farm="",
-    min_fee=None,
-    max_fee=None,
     stud_year_min=None,
     stud_year_max=None,
     crop="",
 ):
     """2026 mares-bred roster. No pedigree DB scans — parents come from horses.csv."""
     rows = list(build_stallion_roster(profiles))
-    qn = main.clean_horse_name(q) if q else ""
+    qn = pedigree_utils.clean_horse_name(q) if q else ""
     farm_n = farm.replace("_", " ").strip().lower() if farm else ""
     kept = []
     for row in rows:
-        if qn and qn not in row["key"] and qn not in main.clean_horse_name(row["name"]):
+        if qn and qn not in row["key"] and qn not in pedigree_utils.clean_horse_name(row["name"]):
             continue
         if farm_n and farm_n not in (row.get("farm") or "").lower():
-            continue
-        fee_n = row.get("stud_fee_num") or 0
-        if min_fee is not None and fee_n < int(min_fee):
-            continue
-        if max_fee is not None and fee_n > int(max_fee):
             continue
         stud_year = row.get("entered_stud") or 0
         if stud_year_min is not None and stud_year < int(stud_year_min):
@@ -1694,11 +1610,6 @@ def list_stallions(
     keyfn = lambda r: (r["rank"], r["name"])
     if sort == "name":
         keyfn = lambda r: r["name"].lower()
-    elif sort == "fee_desc":
-        keyfn = lambda r: r["stud_fee_num"]
-        reverse = True
-    elif sort == "fee_asc":
-        keyfn = lambda r: r["stud_fee_num"]
     elif sort == "stud_year":
         keyfn = lambda r: r["entered_stud"] or 0
         reverse = True
@@ -1718,13 +1629,13 @@ def _index_id(clean, year):
 
 def build_search_index(profiles=None):
     global _SEARCH_INDEX
-    profiles = profiles if profiles is not None else main.load_master_profiles()
+    profiles = profiles if profiles is not None else pedigree_utils.load_master_profiles()
     entries = {}
-    for key, tree in main.PEDIGREE_DATABASE.items():
+    for key, tree in pedigree_utils.PEDIGREE_DATABASE.items():
         display = tree.get("Horse", key) if isinstance(tree, dict) else key
         parsed = parse_horse_label(display)
-        ck = main.clean_horse_name(key)
-        year = parsed["year"] or main.foaling_year(key)
+        ck = pedigree_utils.clean_horse_name(key)
+        year = parsed["year"] or pedigree_utils.foaling_year(key)
         eid = _index_id(ck, year)
         if eid in entries and entries[eid].get("has_pedigree"):
             continue
@@ -1739,9 +1650,9 @@ def build_search_index(profiles=None):
     # Cleaned name -> index ids, built once (scanning every entry per stud card took minutes).
     by_name = {}
     for eid, item in entries.items():
-        by_name.setdefault(main.clean_horse_name(item.get("name", "")), []).append(eid)
+        by_name.setdefault(pedigree_utils.clean_horse_name(item.get("name", "")), []).append(eid)
     for key, data in profiles.items():
-        ck = main.clean_horse_name(key)
+        ck = pedigree_utils.clean_horse_name(key)
         year = str(data.get("Year Born", "") or "")
         eid = _index_id(ck, year) if year else ck
         if eid in entries:
@@ -1774,17 +1685,17 @@ def build_search_index(profiles=None):
 
 
 def search_horses(query, limit=15, profiles=None):
-    q = main.clean_horse_name(query)
+    q = pedigree_utils.clean_horse_name(query)
     if not q:
         return []
-    q_year = main.foaling_year(query)
+    q_year = pedigree_utils.foaling_year(query)
     index = _SEARCH_INDEX if _SEARCH_INDEX is not None else build_search_index(profiles)
     scored = []
     for item in index:
         if q_year and item.get("year") and item["year"] != q_year:
             continue
-        key = main.clean_horse_name(item["key"])
-        name = main.clean_horse_name(item["name"])
+        key = pedigree_utils.clean_horse_name(item["key"])
+        name = pedigree_utils.clean_horse_name(item["name"])
         if key == q or name == q:
             scored.append((0, item))
         elif key.startswith(q) or name.startswith(q):
@@ -1793,12 +1704,6 @@ def search_horses(query, limit=15, profiles=None):
             scored.append((2, item))
     scored.sort(key=lambda x: (x[0], x[1]["name"], x[1].get("year") or ""))
     return [item for _, item in scored[:limit]]
-
-
-def _format_stud_fee(raw):
-    from crossr_core.fees import format_fee
-
-    return format_fee(raw)
 
 
 def _intish(val):
@@ -1825,29 +1730,17 @@ def _csv_earnings(row):
 
 
 def load_book_stats():
-    """Load historical stud fees and mares-bred rows, keyed by cleaned stallion name."""
-    global _FEE_HISTORY, _MARES_HISTORY, _BOOK_STATS_VERSION
+    """Mares-bred rows (Jockey Club report), keyed by cleaned stallion name, then year."""
+    global _MARES_HISTORY, _BOOK_STATS_VERSION
     version = _book_tables_version()
-    if _FEE_HISTORY is not None and _MARES_HISTORY is not None and version == _BOOK_STATS_VERSION:
-        return _FEE_HISTORY, _MARES_HISTORY
+    if _MARES_HISTORY is not None and version == _BOOK_STATS_VERSION:
+        return _MARES_HISTORY
 
     from crossr_core import sample_db
 
-    fees = {}
-    for row in sample_db.load_table("stud_fees"):
-        name = main.clean_horse_name(row.get("Stallion") or "")
-        year = _intish(row.get("Year"))
-        if not name or not year:
-            continue
-        label = _format_stud_fee(row.get("Stud Fee"))
-        prior = fees.setdefault(name, {}).get(year)
-        # Two sources for one season: keep a real amount over "Private" / "N/A".
-        if not (prior and re.search(r"\d", prior) and not re.search(r"\d", label or "")):
-            fees[name][year] = label
-
     mares = {}
     for row in sample_db.load_table("breeding_seasons"):
-        name = main.clean_horse_name(row.get("stallion") or "")
+        name = pedigree_utils.clean_horse_name(row.get("stallion") or "")
         year = _intish(row.get("breeding_year"))
         if not name or not year:
             continue
@@ -1859,10 +1752,9 @@ def load_book_stats():
             "state": (row.get("state") or "").strip() or None,
         }
 
-    _FEE_HISTORY = fees
     _MARES_HISTORY = mares
     _BOOK_STATS_VERSION = version
-    return fees, mares
+    return mares
 
 
 def _csv_year(path):
@@ -1873,7 +1765,10 @@ def _csv_year(path):
 
 
 def _rank_label_from_sample_row(row):
-    from crossr_core.stallion_rankings_rich import _DB_LIST_META
+    try:
+        from crossr_core.stallion_rankings_rich import _DB_LIST_META
+    except ImportError:  # sire rankings aren't in the public release
+        _DB_LIST_META = {}
 
     list_name = (row.get("list") or "").strip()
     table_name = (row.get("table_name") or "").strip()
@@ -1899,28 +1794,6 @@ def _assign_ranks(name_to_value):
     return out
 
 
-def _fee_amount(raw):
-    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-        try:
-            return int(raw) if raw > 0 else None
-        except (TypeError, ValueError):
-            return None
-    text = str(raw or "").strip()
-    if not text or text.lower() == "private":
-        return None
-    if re.search(r"\b(JPY|EUR|GBP|AUD|HKD|IRE|NZD|CAD)\b", text, re.I):
-        return None
-    if not re.search(r"USD|\$", text, re.I) and re.search(r"[A-Za-z]", text):
-        return None
-    match = re.search(r"([\d,]+)", text)
-    if not match:
-        return None
-    try:
-        return int(match.group(1).replace(",", ""))
-    except ValueError:
-        return None
-
-
 def _rank_metric_maps(year_values):
     """year_values: {year: {clean_name: number}} -> ({name: {year: rank}}, years desc)."""
     ranks = {}
@@ -1943,7 +1816,7 @@ def load_broodmare_ranks():
         if (row.get("list") or "").strip() != "Broodmare":
             continue
         year = _intish(row.get("year"))
-        name = main.clean_horse_name(row.get("stallion") or "")
+        name = pedigree_utils.clean_horse_name(row.get("stallion") or "")
         rank = _intish(row.get("rank"))
         if not year or not name or not rank:
             continue
@@ -1982,7 +1855,7 @@ _RANK_LIST_ORDER = [
     "Leading International Two-Year-Old Sires — Europe & Dubai",
     "Leading International Two-Year-Old Sires — Japan & Hong Kong",
 ]
-_FEE_RANK_MAX_YEAR = 2026
+_BOOK_RANK_MAX_YEAR = 2026
 
 
 def _norm_rank_key(text):
@@ -2052,7 +1925,7 @@ def _years_for_view(years, entered_stud=None, max_year=None):
 
 
 def load_stallion_ranking_tables():
-    """sire-list ranks from data/stallion_rankings.csv plus mares-bred / stud-fee ranks."""
+    """Sire-list ranks from data/stallion_rankings.csv plus mares-bred ranks."""
     global _STALLION_RANK_TABLES, _RANK_TABLES_VERSION
     from crossr_core import sample_db as _sdb
 
@@ -2082,7 +1955,7 @@ def load_stallion_ranking_tables():
         )
         bucket["years"].add(year)
         capture_earnings = norm == _norm_rank_key("Leading Sire Rankings")
-        name = main.clean_horse_name(row.get("stallion") or "")
+        name = pedigree_utils.clean_horse_name(row.get("stallion") or "")
         rank = _intish(row.get("rank"))
         if not name or not rank:
             continue
@@ -2104,7 +1977,7 @@ def load_stallion_ranking_tables():
             continue
         seen.add(norm)
         list_id = _rank_list_id(bucket["label"])
-        item = {"id": list_id, "label": bucket["label"], "group": "sire-list"}
+        item = {"id": list_id, "label": bucket["label"], "group": "rankings"}
         if list_id == "leading_sire":
             item["metric"] = "earnings"
             item["metric_label"] = "Total Progeny Earnings"
@@ -2115,7 +1988,7 @@ def load_stallion_ranking_tables():
             "extras": bucket.get("extras") or {},
         }
 
-    fees, mares = load_book_stats()
+    mares = load_book_stats()
     mares_by_year = {}
     for name, by_year in mares.items():
         for year, row in by_year.items():
@@ -2125,33 +1998,8 @@ def load_stallion_ranking_tables():
             mares_by_year.setdefault(year, {})[name] = count
     mares_ranks, mares_years = _rank_metric_maps(mares_by_year)
 
-    fee_by_year = {}
-    fee_extras = {}
-    from crossr_core import sample_db
-    for row in sample_db.load_table("stud_fees"):
-        name = main.clean_horse_name(row.get("Stallion") or "")
-        year = _intish(row.get("Year"))
-        raw_fee = row.get("Stud Fee")
-        amount = _fee_amount(raw_fee)
-        if not name or not year or year > _FEE_RANK_MAX_YEAR or amount is None:
-            continue
-        fee_by_year.setdefault(year, {})[name] = amount
-        fee_extras.setdefault(name, {})[year] = {
-            "stud_fee": _format_stud_fee(raw_fee),
-            "stud_fee_num": amount,
-        }
-    fee_ranks, fee_years = _rank_metric_maps(fee_by_year)
-
     lists.append({"id": "mares_bred", "label": "Mares Bred Rankings", "group": "book"})
-    lists.append({
-        "id": "stud_fee",
-        "label": "Stud Fee Rankings",
-        "group": "book",
-        "metric": "stud_fee",
-        "metric_label": "Stud Fee",
-    })
     tables["mares_bred"] = {"ranks": mares_ranks, "years": mares_years, "extras": {}}
-    tables["stud_fee"] = {"ranks": fee_ranks, "years": fee_years, "extras": fee_extras}
 
     _STALLION_RANK_TABLES = {"lists": lists, "tables": tables}
     _RANK_TABLES_VERSION = version
@@ -2200,7 +2048,7 @@ def _decimal(val):
 
 
 def progeny_stats_from_rankings(stallion_name):
-    """Progeny Statistics from stallion_rankings (sire-list leading-sire tables).
+    """Progeny Statistics from stallion_rankings (leading-sire tables).
 
     career: the yearly rows added up (runners, winners, stakes / graded / G1 winners, earnings,
     and % of runners); crops, foals, AEI and CI from the latest Lifetime AEI row.
@@ -2287,8 +2135,8 @@ def progeny_stats_from_rankings(stallion_name):
 
 
 def stallion_ranking_history(stallion_name, entered_stud=None):
-    """Yearly ranks + full sire-list metrics (AEI, CI, earnings, runners, …)."""
-    key = main.clean_horse_name(stallion_name)
+    """Yearly ranks + full leading-sire metrics (AEI, CI, earnings, runners, …)."""
+    key = pedigree_utils.clean_horse_name(stallion_name)
     try:
         from crossr_core.stallion_rankings_rich import rich_rankings_from_db
         rich = rich_rankings_from_db(stallion_name, entered_stud=entered_stud)
@@ -2304,7 +2152,7 @@ def stallion_ranking_history(stallion_name, entered_stud=None):
     for item in payload["lists"]:
         list_id = item["id"]
         is_book = item.get("group") == "book"
-        # Prefer rich DB sire-list rows; only fall back to thin CSV when DB empty.
+        # Prefer rich DB ranking rows; only fall back to thin CSV when DB empty.
         if not is_book and have_rich:
             continue
         if list_id in rows:
@@ -2314,8 +2162,7 @@ def stallion_ranking_history(stallion_name, entered_stud=None):
         years = table["years"]
         extras = (table.get("extras") or {}).get(key, {})
         stallion_years = by_name.get(key, {})
-        max_year = _FEE_RANK_MAX_YEAR if list_id == "stud_fee" else None
-        view_years = _years_for_view(years, entered_stud=entered_stud, max_year=max_year)
+        view_years = _years_for_view(years, entered_stud=entered_stud)
         ranked = []
         for year in view_years:
             rank = stallion_years.get(year)
@@ -2325,22 +2172,12 @@ def stallion_ranking_history(stallion_name, entered_stud=None):
             extra = extras.get(year) or {}
             if extra.get("earnings") is not None:
                 row["earnings"] = extra["earnings"]
-            if extra.get("stud_fee"):
-                row["stud_fee"] = extra["stud_fee"]
-            if extra.get("stud_fee_num") is not None:
-                row["stud_fee_num"] = extra["stud_fee_num"]
             ranked.append(row)
         if not ranked:
             continue
         lists.append(item)
         rows[list_id] = ranked
-        if list_id == "stud_fee":
-            columns[list_id] = [
-                {"key": "year", "label": "Year", "type": "number"},
-                {"key": "rank", "label": "Rank", "type": "number"},
-                {"key": "stud_fee", "label": "Stud Fee", "type": "money"},
-            ]
-        elif list_id == "leading_sire":
+        if list_id == "leading_sire":
             columns[list_id] = [
                 {"key": "year", "label": "Year", "type": "number"},
                 {"key": "rank", "label": "Rank", "type": "number"},
@@ -2357,13 +2194,13 @@ def stallion_ranking_history(stallion_name, entered_stud=None):
 
 def _broodmare_ranking_rows(stallion_name):
     """Year/rank/earnings/runners from data/stallion_rankings.csv (Broodmare list)."""
-    key = main.clean_horse_name(stallion_name)
+    key = pedigree_utils.clean_horse_name(stallion_name)
     by_year = {}
     from crossr_core import sample_db
     for row in sample_db.load_table("stallion_rankings"):
         if (row.get("list") or "").strip() != "Broodmare":
             continue
-        if main.clean_horse_name(row.get("stallion") or "") != key:
+        if pedigree_utils.clean_horse_name(row.get("stallion") or "") != key:
             continue
         year = _intish(row.get("year"))
         if not year:
@@ -2384,21 +2221,19 @@ def broodmare_sire_history(stallion_name):
 
 
 def stud_book_history(stallion_name, entered_stud=None):
-    fees, mares = load_book_stats()
-    key = main.clean_horse_name(stallion_name)
-    fee_years = fees.get(key, {})
+    mares = load_book_stats()
+    key = pedigree_utils.clean_horse_name(stallion_name)
     mare_years = mares.get(key, {})
     years = _years_for_view(
-        sorted(set(fee_years) | set(mare_years), reverse=True),
+        sorted(mare_years, reverse=True),
         entered_stud=entered_stud,
-        max_year=_FEE_RANK_MAX_YEAR,
+        max_year=_BOOK_RANK_MAX_YEAR,
     )
     rows = []
     for year in years:
         mb = mare_years.get(year) or {}
         rows.append({
             "year": year,
-            "stud_fee": fee_years.get(year),
             "mares_bred": mb.get("mares_bred"),
             "live_foals": mb.get("live_foals"),
             "live_foal_pct": mb.get("live_foal_pct"),
@@ -2470,7 +2305,7 @@ def load_stakes_index():
     summaries = hypomating_engine.build_horse_summaries(raw)
     grouped = {}
     for rec in raw:
-        key = main.clean_horse_name(rec.get("Horse Name") or "")
+        key = pedigree_utils.clean_horse_name(rec.get("Horse Name") or "")
         if not key:
             continue
         grouped.setdefault(key, []).append(rec)
@@ -2493,12 +2328,12 @@ def dam_produce_index():
     if _DAM_INDEX is not None:
         return _DAM_INDEX
     idx = {}
-    for key, tree in main.PEDIGREE_DATABASE.items():
+    for key, tree in pedigree_utils.PEDIGREE_DATABASE.items():
         if not isinstance(tree, dict):
             continue
         dam = tree.get("Dam")
         dam_raw = dam.get("Horse") if isinstance(dam, dict) else dam
-        dam_key = main.clean_horse_name(dam_raw or "")
+        dam_key = pedigree_utils.clean_horse_name(dam_raw or "")
         if not dam_key:
             continue
         sire = tree.get("Sire")
@@ -2508,7 +2343,7 @@ def dam_produce_index():
         idx.setdefault(dam_key, []).append({
             "name": parsed["name"],
             "year": parsed["year"],
-            "key": main.clean_horse_name(tree.get("Horse") or key),
+            "key": pedigree_utils.clean_horse_name(tree.get("Horse") or key),
             "sire": sire_parsed["name"],
         })
     _DAM_INDEX = idx
@@ -2561,7 +2396,7 @@ def _produce_rows(dam_key, subject_key, include_grandkids=True, limit=20):
 
 def female_family(pedigree_data, subject_name=""):
     ordinals = ["1st dam", "2nd dam", "3rd dam", "4th dam"]
-    subject_key = main.clean_horse_name(subject_name)
+    subject_key = pedigree_utils.clean_horse_name(subject_name)
     stakes = load_stakes_index()
     dams = []
     curr = pedigree_data.get("Dam") if isinstance(pedigree_data, dict) else None
@@ -2572,7 +2407,7 @@ def female_family(pedigree_data, subject_name=""):
         sire_node = curr.get("Sire")
         sire_raw = sire_node.get("Horse") if isinstance(sire_node, dict) else sire_node
         sire_parsed = parse_horse_label(sire_raw or "")
-        dam_key = main.clean_horse_name(curr.get("Horse") or "")
+        dam_key = pedigree_utils.clean_horse_name(curr.get("Horse") or "")
         rec = stakes.get(dam_key) or {}
         dams.append({
             "ordinal": ordinals[i],
@@ -2588,17 +2423,17 @@ def female_family(pedigree_data, subject_name=""):
 
 
 def get_horse_profile(search_name, profiles=None):
-    profiles = profiles if profiles is not None else main.load_master_profiles()
-    clean_search = main.clean_horse_name(search_name)
+    profiles = profiles if profiles is not None else pedigree_utils.load_master_profiles()
+    clean_search = pedigree_utils.clean_horse_name(search_name)
     data = None
     matched_key = None
     for key in profiles.keys():
-        if main.clean_horse_name(key) == clean_search:
+        if pedigree_utils.clean_horse_name(key) == clean_search:
             data = profiles[key]
             matched_key = key
             break
 
-    hit = main.lookup_pedigree(search_name)
+    hit = pedigree_utils.lookup_pedigree(search_name)
     if hit["ambiguous"]:
         return {
             "ambiguous": True,
@@ -2611,7 +2446,7 @@ def get_horse_profile(search_name, profiles=None):
 
     # Never attach a stud card by name alone: check it is the same horse
     # (sex, foaling year, sire), so a 2023 colt doesn't inherit a namesake
-    # stallion's stud record, fees, rankings or progeny.
+    # stallion's stud record, rankings or progeny.
     from crossr_core import identity
 
     facts = identity.horse_facts(search_name, pedigree_data if isinstance(pedigree_data, dict) else None)
@@ -2622,7 +2457,7 @@ def get_horse_profile(search_name, profiles=None):
         if not ok and card_year and card_year != facts.get("year") and not identity._label_year(search_name):
             # The bare name found a namesake's pedigree (Accelerate 2003 vs the
             # stallion foaled 2013): prefer the stud-card stallion's own pedigree.
-            alt = main.lookup_pedigree(f"{clean_search} ({card_year})")
+            alt = pedigree_utils.lookup_pedigree(f"{clean_search} ({card_year})")
             alt_tree = alt.get("tree")
             if isinstance(alt_tree, dict):
                 alt_facts = identity.horse_facts(search_name, alt_tree, year=card_year)
@@ -2667,7 +2502,7 @@ def get_horse_profile(search_name, profiles=None):
 
     race_totals = {"starts": 0, "firsts": 0, "seconds": 0, "thirds": 0, "earnings": 0}
     # Race results from race_seasons win; the stud card's "Race Record" only fills in
-    # for horses Equibase hasn't been collected for yet.
+    # for horses with no race results on file.
     year_in_name = re.search(r"\((\d{4})\)", f"{search_name} {horse_name}")
     birth_hint = (int(year_in_name.group(1)) if year_in_name else None) or _intish((data or {}).get("Year Born")) or None
     race_rows, race_wins, race_starts = race_results_for(clean_search, foal_year=birth_hint, aliases=(search_name, horse_name))
@@ -2678,14 +2513,6 @@ def get_horse_profile(search_name, profiles=None):
     if data:
         current_year = datetime.datetime.now().year
         birth_year = data.get("Year Born", current_year)
-        raw_fee = data.get("Stud Fee", 0)
-        if isinstance(raw_fee, int) and raw_fee > 0:
-            stud_fee_display = data.get("Stud Fee Display") or f"${raw_fee:,}"
-        elif str(raw_fee).strip().upper() == "N/A" or raw_fee == 0:
-            stud_fee_display = "Private / N/A"
-        else:
-            stud_fee_display = str(raw_fee)
-
         race_record = data.get("Race Record", {}) or {}
         if isinstance(race_record, dict) and not race_rows:
             for age_key, stats in race_record.items():
@@ -2743,8 +2570,6 @@ def get_horse_profile(search_name, profiles=None):
             "farm": str(data.get("Farm", "Unknown")).replace("_", " ").title(),
             "year_foaled": birth_year,
             "entered_stud": data.get("Stud Duty Year", current_year),
-            "stud_fee": stud_fee_display,
-            "stud_fee_num": raw_fee if isinstance(raw_fee, int) else 0,
             "surface": data.get("Surface", "Both"),
             "status": data.get("Status", "active"),
             "height": data.get("Height", "N/A"),
@@ -2766,7 +2591,7 @@ def get_horse_profile(search_name, profiles=None):
     tree = None
     if has_valid_pedigree:
         tree = trim_pedigree(pedigree_data)
-        inbreeding = main.compute_inbreeding(pedigree_data)
+        inbreeding = pedigree_utils.compute_inbreeding(pedigree_data)
 
     parsed = parse_horse_label(horse_name)
     if stallion:
@@ -2781,9 +2606,9 @@ def get_horse_profile(search_name, profiles=None):
     entered_stud = data.get("Stud Duty Year") if data else None
     # "Stud Duty Year" is often the current season; use the first season with book data if earlier.
     if data:
-        fees_hist, mares_hist = load_book_stats()
-        book_key = main.clean_horse_name(matched_key or search_name)
-        book_years = set(fees_hist.get(book_key, {})) | set(mares_hist.get(book_key, {}))
+        mares_hist = load_book_stats()
+        book_key = pedigree_utils.clean_horse_name(matched_key or search_name)
+        book_years = set(mares_hist.get(book_key, {}))
         born = _intish(data.get("Year Born"))
         if born:
             # Seasons before this stallion was 2 are a namesake's (Little Big Bear 1998).

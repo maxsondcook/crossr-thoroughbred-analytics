@@ -1,6 +1,6 @@
 #!/bin/sh
 # Local API. All data comes from Postgres: point DATABASE_URL at the crossr_dev
-# database (or a copy) first - see docs/RAILWAY.md.
+# database (or a copy) first; scripts/crossr2/ builds one from licensed data.
 set -e
 cd "$(dirname "$0")/.."
 if [ -z "$DATABASE_URL" ]; then

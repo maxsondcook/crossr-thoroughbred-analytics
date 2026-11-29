@@ -2,7 +2,7 @@
 --   * Equibase Data Hub 2023 (past-performance cards + result charts + code book)
 --   * IFHA graded/group stakes spreadsheet
 --   * Sales: Keeneland, Fasig-Tipton, OBS (incl. OBS under-tack breezes)
--- No collected race data. Design notes: docs/crossr2-schema.md
+-- Licensed race data only.
 --
 -- Conventions
 --   * Scaled XML integers are converted on load: times -> seconds numeric(6,2), lengths and odds
@@ -510,6 +510,13 @@ CREATE TABLE sales.lot (
     sire_id              bigint REFERENCES core.horse,
     dam_id               bigint REFERENCES core.horse,
     match_method         text,                     -- 'name+yob+sire+dam', 'dam+yob+sire', ...
+
+    -- the horse's name where the catalog has none (db/crossr2_lot_names.sql)
+    registered_name        text,
+    registered_name_key    text,
+    registered_name_source text CHECK (registered_name_source IN
+                               ('catalog', 'equibase', 'other_sale', 'manual_pedigree')),
+    registered_name_lot_id bigint,                 -- the lot that gave the name ('other_sale')
 
     source_file_id       int REFERENCES ref.source_file
 );

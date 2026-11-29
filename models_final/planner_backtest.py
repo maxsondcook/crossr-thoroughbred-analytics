@@ -10,7 +10,7 @@ stallions (breeding_planner.candidates) for each mare using sales before Y only:
                sired a graded winner out of this mare, plus points (G1W 400, MGSW 300, ...) for
                each graded winner he sired out of a mare from her sire line. Graded winners
                (IFHA) count only from races before Y. The engine's stud-fee and ranking filters
-               are left out (no licensed fees; the ranking list is from sire-list);
+               are left out (no licensed source for fees or rankings);
 - sire record: the stallion's earlier-yearling premium alone (sire_eff), a simple yardstick.
 
 Then, for every yearling sold in Y by a candidate stallion: where did each method rank its

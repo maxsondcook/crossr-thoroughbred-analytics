@@ -1,6 +1,6 @@
 -- CROSSR v2: staging (all-text tables in schema "stage", loaded by scripts/crossr2/load.py) ->
 -- final tables (db/crossr2_schema.sql). Runs in one transaction. Precedence rules are in
--- docs/crossr2-schema.md.
+-- the comments below.
 
 -- ------------------------------------------------------------------ helpers
 CREATE OR REPLACE FUNCTION stage.b(v text) RETURNS boolean LANGUAGE sql IMMUTABLE AS

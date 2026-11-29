@@ -36,8 +36,6 @@ function kindFromHref(href) {
   const path = String(href || "").split("?")[0];
   if (path.startsWith("/sales")) return "sales";
   if (path.startsWith("/hypomating")) return "hypomating";
-  if (path.startsWith("/stallions")) return "stallions";
-  if (path.startsWith("/barn")) return "barn";
   if (path.startsWith("/compare")) return "compare";
   return "path";
 }
@@ -45,8 +43,6 @@ function kindFromHref(href) {
 function defaultLabel(kind, href) {
   if (kind === "sales") return "Sales";
   if (kind === "hypomating") return "Hypomating";
-  if (kind === "stallions") return "Stallions";
-  if (kind === "barn") return "My Barn";
   if (kind === "compare") return "Compare";
   if (href && href !== "/") return href.replace(/^\//, "").split("?")[0];
   return "previous page";
@@ -101,8 +97,8 @@ export function resolveReturnTarget(searchParams) {
   }
   return {
     kind: "fallback",
-    href: "/stallions",
-    label: "Stallions",
+    href: "/hypomating",
+    label: "Hypomating",
     sales: null,
   };
 }

@@ -1,6 +1,6 @@
 """Compatibility facade over the Crossr tables in Postgres (crossr_core.sample_db).
 
-Horse/sales/race/rank/fee facts are projected from the 8 runtime tables.
+Horse/sales/race/rank facts are projected from the 8 runtime tables.
 Account/client/notes rows are app-state tables (sample_db.APP_TABLES), also in
 Postgres; they were placeholderdatabase/*.csv before.
 """
@@ -133,13 +133,12 @@ def load_table(table: str, refresh: bool = False) -> list[dict]:
 
     if table == "stallion_stats":
         rows = []
-        for name, profile in sample_db.stallion_roster_from_fees().items():
+        for name, profile in sample_db.stallion_roster().items():
             rows.append({
                 "stallion_name": name,
                 "farm": profile.get("Farm") or "",
                 "year_born": profile.get("Year Born") or "",
                 "stud_duty_year": profile.get("Stud Duty Year") or "",
-                "stud_fee": profile.get("Stud Fee") or "",
                 "status": profile.get("Status") or "active",
                 "surface": profile.get("Surface") or "",
                 "height": profile.get("Height") or "N/A",
@@ -241,11 +240,11 @@ def _json_obj(text: str):
 
 
 def load_stallion_profiles() -> dict:
-    return sample_db.stallion_roster_from_fees()
+    return sample_db.stallion_roster()
 
 
 def save_stallion_profiles(master_profiles: dict) -> None:
-    """No-op for legacy callers. Stud cards derive from the stud_fees table."""
+    """No-op for legacy callers. Stud cards derive from the mares-bred report."""
     return None
 
 

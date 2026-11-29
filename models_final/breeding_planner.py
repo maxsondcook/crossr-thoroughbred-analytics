@@ -8,7 +8,7 @@ Steps (OPTIMIZER.md explains each one):
 2. Filters: an optional price-level cap (the median price of his foals born in the last three
    years, a stand-in for a stud-fee budget: there is no licensed stud-fee source), an optional
    surface or distance preference (he has sired a graded winner of that kind), and the
-   inbreeding limit (main.compute_inbreeding on the hypothetical foal's five-generation tree).
+   inbreeding limit (pedigree_utils.compute_inbreeding on the hypothetical foal's five-generation tree).
 3. Each hypothetical foal (stallion x mare) is priced by the final price model
    (predict.sale_price_rolling) as a yearling at a reference sale, once as a colt and once as a filly.
 4. From the model's middle price and 80% range (colt and filly, 50/50), exact formulas give the
@@ -39,7 +39,7 @@ from features import c
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))  # main.py (compute_inbreeding) and hypomating_engine.py live there
+    sys.path.insert(0, str(ROOT))  # pedigree_utils.py (compute_inbreeding) and hypomating_engine.py live there
 
 SALE = "KEENELAND SEPTEMBER YEARLING SALE"   # the reference sale every hypothetical foal is priced at
 MIN_LOTS = 10        # sold lots a stallion needs before his family premium means much
@@ -289,20 +289,20 @@ def sires_of_winners(winners: pd.DataFrame, year: int, surface: str | None, dist
 
 
 def _main():
-    """main.py loads the app's pedigree map from the database when it is imported. The planner hands
-    compute_inbreeding its own licensed trees, so main is imported with no database configured."""
-    if "main" not in sys.modules:
+    """pedigree_utils.py loads the app's pedigree map from the database when it is imported. The planner hands
+    compute_inbreeding its own licensed trees, so pedigree_utils is imported with no database configured."""
+    if "pedigree_utils" not in sys.modules:
         saved = os.environ.pop("DATABASE_URL", None)
         try:
-            import main  # noqa: F401
+            import pedigree_utils  # noqa: F401
         finally:
             if saved is not None:
                 os.environ["DATABASE_URL"] = saved
-    return sys.modules["main"]
+    return sys.modules["pedigree_utils"]
 
 
 def foal_tree(sire_half: dict, dam_half: dict) -> dict:
-    """The hypothetical foal's five-generation tree in main.py's layout ({"Horse", "Sire", "Dam"})."""
+    """The hypothetical foal's five-generation tree in pedigree_utils.py's layout ({"Horse", "Sire", "Dam"})."""
     fields = {"sire" + k: v for k, v in sire_half.items()} | {"dam" + k: v for k, v in dam_half.items()}
 
     def node(path):
@@ -314,7 +314,7 @@ def foal_tree(sire_half: dict, dam_half: dict) -> dict:
 
 
 def inbreeding(sire_half: dict, dam_half: dict) -> tuple[float, int]:
-    """(coefficient in %, ancestors known out of 62) from main.compute_inbreeding.
+    """(coefficient in %, ancestors known out of 62) from pedigree_utils.compute_inbreeding.
     pedigree_db={} keeps it to this tree: nothing is looked up in the app's database."""
     report = _main().compute_inbreeding(foal_tree(sire_half, dam_half), pedigree_db={})
     return float(report["coefficient_pct"]), len(sire_half) + len(dam_half)

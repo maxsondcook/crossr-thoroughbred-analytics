@@ -20,10 +20,6 @@ function ViewTrackerInner() {
       label = title && hip ? `${title} · Hip #${hip}` : title || "Sales";
     } else if (pathname.startsWith("/hypomating")) {
       label = "Hypomating";
-    } else if (pathname.startsWith("/stallions")) {
-      label = "Stallions";
-    } else if (pathname.startsWith("/barn")) {
-      label = "My Barn";
     } else if (pathname.startsWith("/compare")) {
       label = "Compare";
     }

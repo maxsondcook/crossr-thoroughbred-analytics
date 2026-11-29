@@ -15,7 +15,7 @@ from pydantic import BaseModel
 # Keep pedigree trees as compact JSON in memory (see crossr_core.pedigree_store).
 os.environ.setdefault("CROSSR_COMPACT_PEDIGREES", "1")
 
-import main
+import pedigree_utils
 from crossr_core import timing
 from crossr_core import access as access_svc
 from crossr_core import guest_pass as guest_pass_svc
@@ -31,7 +31,6 @@ os.chdir(ROOT)
 
 app = FastAPI(title="Crossr", version="1.0.0", docs_url=None, redoc_url=None)
 
-_frontend = os.environ.get("CROSSR_FRONTEND_ORIGIN", "http://localhost:3000")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -67,7 +66,6 @@ BLOCKED_PATH_BITS = (
     "Going_to_delete",
     "stallion_rankings_data",
     "equibase_results",
-    "stud_fee_database",
     ".csv",
     ".db",
     "pedigrees_database",
@@ -77,9 +75,14 @@ BLOCKED_PATH_BITS = (
 
 
 def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    """The address Railway's edge proxy recorded for this request.
+
+    Clients can send their own X-Forwarded-For; the proxy appends the real address after it,
+    so only the right-most entry is trusted (Next's /api rewrite passes the header unchanged).
+    """
+    hops = [h.strip() for h in (request.headers.get("x-forwarded-for") or "").split(",") if h.strip()]
+    if hops:
+        return hops[-1]
     return request.client.host if request.client else "unknown"
 
 
@@ -135,7 +138,7 @@ timing.instrument(hypomating_engine, "build_hypo_report", "suggest_matings", "to
 timing.instrument(horse_svc, "stud_book_history", "stallion_ranking_history", "broodmare_sire_history",
                   "progeny_stats_from_rankings", "load_book_stats",
                   "dam_produce_index", "_career_earnings_table", "_active_stallions")
-timing.instrument(main, "compute_inbreeding", "lookup_pedigree")
+timing.instrument(pedigree_utils, "compute_inbreeding", "lookup_pedigree")
 from crossr_core import identity as _identity  # noqa: E402
 
 timing.instrument(_identity, "horse_facts", "card_matches", "classify", "card_identities")
@@ -144,19 +147,13 @@ timing.instrument(_identity, "horse_facts", "card_matches", "classify", "card_id
 @app.on_event("startup")
 def startup():
     global _PROFILES
-    _PROFILES = main.load_master_profiles()
+    _PROFILES = pedigree_utils.load_master_profiles()
     horse_svc.build_search_index(_PROFILES)
     # No DATABASE_URL: the portfolio demonstration still serves the synthetic catalog.
     # Do not open Postgres just to boot.
     if os.environ.get("DATABASE_URL"):
         try:
             auth_svc.init_db()
-        except Exception:
-            pass
-        try:
-            from crossr_core import projections as proj_svc
-
-            proj_svc.warm_price_model()
         except Exception:
             pass
         # Build the big per-table caches in the background: startup must stay fast for
@@ -167,26 +164,21 @@ def startup():
 def _warm_stallion_ancestors():
     """3-generation ancestor sets for every stud card (hypomating's inbreeding check)."""
     for name in list(profiles()):
-        clean = main.clean_horse_name(name)
-        hypomating_engine.ancestor_set(main.PEDIGREE_DATABASE.get(clean, {"Horse": name}))
+        clean = pedigree_utils.clean_horse_name(name)
+        hypomating_engine.ancestor_set(pedigree_utils.PEDIGREE_DATABASE.get(clean, {"Horse": name}))
 
 
 def _warm_caches():
     steps = (
         lambda: hypomating_engine.winner_parents(
-            main.PEDIGREE_DATABASE, hypomating_engine.build_horse_summaries(hypomating_engine.load_stakes_data())
+            pedigree_utils.PEDIGREE_DATABASE, hypomating_engine.build_horse_summaries(hypomating_engine.load_stakes_data())
         ),
         horse_svc.load_stakes_index,
         horse_svc._progeny_earnings_lookup,
         lambda: horse_svc.build_stallion_roster(profiles()),
-        lambda: __import__("ValueProjector").sales_by_dam(""),  # sale-price index for lot pages
         _warm_stallion_ancestors,
         horse_svc._cross_index,  # similar crosses: (sire, damsire) -> stakes winners
         lambda: horse_svc._standing_sons("", profiles()),
-        # breeding / racing value tables (master prompt Phases 10-11)
-        lambda: __import__("crossr_core.breeding_value", fromlist=["x"]).sons_at_stud(),
-        lambda: __import__("crossr_core.breeding_value", fromlist=["x"]).added_value_tables(),
-        lambda: __import__("crossr_core.breeding_value", fromlist=["x"]).bms_fee_relationship(),
         # first-hip / first-profile costs that used to land on a visitor (female family, earnings, parents)
         horse_svc.dam_produce_index,
         horse_svc._career_earnings_table,
@@ -203,14 +195,12 @@ def _warm_caches():
 
 
 def profiles():
-    return _PROFILES if _PROFILES is not None else main.load_master_profiles()
+    return _PROFILES if _PROFILES is not None else pedigree_utils.load_master_profiles()
 
 
 class SuggestBody(BaseModel):
     mare: str
     surface: str = "neither"
-    min_fee: Optional[int] = None
-    max_fee: Optional[int] = None
     region: Optional[str] = None
 
 
@@ -486,8 +476,6 @@ def stallions(
     q: str = "",
     sort: str = "rank",
     farm: str = "",
-    min_fee: Optional[int] = None,
-    max_fee: Optional[int] = None,
     stud_year_min: Optional[int] = None,
     stud_year_max: Optional[int] = None,
     crop: str = "",
@@ -498,7 +486,7 @@ def stallions(
         from crossr_core import demo_catalog
 
         return demo_catalog.stallions(
-            q=q, sort=sort, farm=farm, min_fee=min_fee, max_fee=max_fee,
+            q=q, sort=sort, farm=farm,
             stud_year_min=stud_year_min, stud_year_max=stud_year_max, crop=crop,
         )
     started = time.perf_counter()
@@ -508,8 +496,6 @@ def stallions(
         q=q,
         sort=sort,
         farm=farm,
-        min_fee=min_fee,
-        max_fee=max_fee,
         stud_year_min=stud_year_min,
         stud_year_max=stud_year_max,
         crop=crop,
@@ -629,7 +615,7 @@ def hypomating_suggest(body: SuggestBody, request: Request):
         from crossr_core import demo_catalog
 
         result = demo_catalog.suggest(
-            body.mare, surface=body.surface, min_fee=body.min_fee, max_fee=body.max_fee, region=body.region,
+            body.mare, surface=body.surface, region=body.region,
         )
         if result.get("error") == "ambiguous_year":
             raise HTTPException(status_code=409, detail={
@@ -639,12 +625,10 @@ def hypomating_suggest(body: SuggestBody, request: Request):
             raise HTTPException(status_code=404, detail="That broodmare is not in the portfolio catalog.")
         return result
     result = hypomating_engine.suggest_matings(
-        main.PEDIGREE_DATABASE,
+        pedigree_utils.PEDIGREE_DATABASE,
         horse_svc.profiles_in_region(profiles(), body.region),
         body.mare,
         surface_pref=body.surface,
-        min_fee=body.min_fee,
-        max_fee=body.max_fee,
     )
     if result.get("error") == "ambiguous_year":
         raise HTTPException(
@@ -674,13 +658,13 @@ def hypomating_suggest(body: SuggestBody, request: Request):
 
 
 @app.get("/api/hypomating/lineage/{stallion}")
-def hypomating_lineage(stallion: str, request: Request, max_fee: Optional[int] = None, region: str = ""):
+def hypomating_lineage(stallion: str, request: Request, region: str = ""):
     if not _historical(request):
         from crossr_core import demo_catalog
 
-        return demo_catalog.lineage(stallion, max_fee=max_fee)
+        return demo_catalog.lineage(stallion)
     return hypomating_engine.lineage_options_payload(
-        stallion, horse_svc.profiles_in_region(profiles(), region), budget_filter=max_fee
+        stallion, horse_svc.profiles_in_region(profiles(), region)
     )
 
 
@@ -690,7 +674,7 @@ def hypomating_crosses(stallion: str, request: Request, limit: int = Query(20, g
         from crossr_core import demo_catalog
 
         return demo_catalog.crosses(stallion, limit=limit)
-    return hypomating_engine.top_crosses_payload(main.PEDIGREE_DATABASE, stallion, limit=limit)
+    return hypomating_engine.top_crosses_payload(pedigree_utils.PEDIGREE_DATABASE, stallion, limit=limit)
 
 
 @app.post("/api/hypomating/report")
@@ -707,7 +691,7 @@ def hypomating_report(body: ReportBody, request: Request):
             raise HTTPException(status_code=404, detail="Broodmare not found")
         return result
     result = hypomating_engine.build_hypo_report(
-        main.PEDIGREE_DATABASE,
+        pedigree_utils.PEDIGREE_DATABASE,
         profiles(),
         body.sire,
         body.dam,
@@ -774,7 +758,7 @@ def _attach_heights(lots, lookup):
 
 
 def _sale_year_from(lot=None, catalog=None, catalog_title=""):
-    """Best-effort catalog / sale year for fee-at-sale lookup."""
+    """Best-effort catalog / sale year."""
     import re
 
     for raw in (
@@ -799,50 +783,14 @@ def _sale_year_from(lot=None, catalog=None, catalog_title=""):
 
 
 def _attach_filter_prices(lots, book, catalog_title="", sale_year=None):
-    """Sale price when present; else Expected Market mid (empirical fee-band / fallback)."""
-    from crossr_core import projections as proj_svc
-
-    lookup = horse_svc.profile_lookup(book or {})
-    year = sale_year
-    if year is None and lots:
-        year = _sale_year_from(lots[0], catalog_title=catalog_title)
-    modal = proj_svc.annotate_lot_kinds(
-        lots, sale_year=year, catalog_title=catalog_title or ""
-    )
+    """Price used by the catalog's price filter: the hammer price when the lot sold, else none."""
     for lot in lots:
-        sale = lot.get("price_num") or 0
         try:
-            sale = float(sale)
+            sale = float(lot.get("price_num") or 0)
         except (TypeError, ValueError):
             sale = 0.0
-        if sale > 0:
-            lot["filter_price"] = sale
-            lot["filter_price_source"] = "sale_price"
-            continue
-        profile = lookup.get(main.clean_horse_name(lot.get("sire") or ""))
-        lot_year = year or _sale_year_from(lot, catalog_title=catalog_title)
-        band = proj_svc.expected_market_mid_for_filter(
-            lot.get("sire") or "",
-            sold_as=lot.get("sold_as") or lot.get("sold_as_kind") or "",
-            catalog_title=catalog_title or lot.get("catalog_title") or "",
-            sex=lot.get("sex_letter") or lot.get("sex") or "",
-            sire_profile=profile,
-            sale_year=lot_year,
-            birth_year=lot.get("birth_year") or lot.get("birth_date"),
-            catalog_default_kind=modal,
-        )
-        mid = band.get("mid")
-        low, high = band.get("low"), band.get("high")
-        if mid:
-            lot["filter_price"] = float(mid)
-            lot["filter_price_source"] = "expected_market_mid"
-            if low is not None:
-                lot["filter_price_low"] = float(low)
-            if high is not None:
-                lot["filter_price_high"] = float(high)
-        else:
-            lot["filter_price"] = None
-            lot["filter_price_source"] = "unknown"
+        lot["filter_price"] = sale if sale > 0 else None
+        lot["filter_price_source"] = "sale_price" if sale > 0 else "unknown"
     return lots
 
 
@@ -858,7 +806,7 @@ def _lot_catalog_title(lot, catalog_title=""):
 
 
 def _workspace(lot, book, catalog_title="", catalog=None, catalog_default_kind=None):
-    from crossr_core import projections as proj_svc
+    from crossr_core.upcoming import kind_from_foaling_age
 
     title = _lot_catalog_title(lot, catalog_title)
     sale_year = _sale_year_from(lot, catalog=catalog, catalog_title=title)
@@ -867,7 +815,7 @@ def _workspace(lot, book, catalog_title="", catalog=None, catalog_default_kind=N
         modal = lot.get("sold_as_kind")
     if modal is None:
         # Single-hip path: still prefer age; title only as last resort inside classifier.
-        modal = proj_svc.kind_from_foaling_age(
+        modal = kind_from_foaling_age(
             lot.get("birth_year") or lot.get("birth_date"), sale_year
         )
     ctx = horse_svc.sale_workspace(
@@ -1051,7 +999,7 @@ def sales_upcoming_lot(catalog_id: str, hip: str, request: Request):
 
     # "50" finds hip "0050" (and the reverse): cache and compute under the catalog's own spelling.
     hip = upcoming_svc.canonical_hip(catalog_id, hip) or hip
-    # Stars / notes and the pedigree-collect status are read live on top of the stored page.
+    # Stars / notes and the data status are read live on top of the stored page.
     payload = hip_cache.get(catalog_id, hip, _compute_upcoming_lot)
     if payload is None:
         raise HTTPException(status_code=404, detail="Hip not found")
@@ -1101,7 +1049,7 @@ def sales_sire_summary(name: str, request: Request, catalog_id: Optional[int] = 
         from crossr_core import demo_catalog
 
         return demo_catalog.sire_summary(name)
-    card = next((v for k, v in profiles().items() if main.clean_horse_name(k) == main.clean_horse_name(name)), None)
+    card = next((v for k, v in profiles().items() if pedigree_utils.clean_horse_name(k) == pedigree_utils.clean_horse_name(name)), None)
     entered = None
     if card:
         try:

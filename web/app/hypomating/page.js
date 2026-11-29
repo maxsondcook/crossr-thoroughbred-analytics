@@ -11,7 +11,7 @@ import {
   recordAppView,
   saveHypomatingSession,
 } from "../../lib/appNav";
-import { saveHypofoal } from "../../lib/barn";
+import { loadBarn, removeHypofoal, saveHypofoal } from "../../lib/barn";
 import PedigreeChart from "../../components/PedigreeChart";
 import FemaleFamily from "../../components/FemaleFamily";
 import HorseText from "../../components/HorseText";
@@ -22,9 +22,9 @@ function hasRank(rank) {
   return Boolean(text) && text !== "N/A" && text !== "NA" && text !== "9999";
 }
 
-// "RANK #7 · $75,000", or just the fee when the stallion is unranked.
-function rankAndFee(rank, fee) {
-  return [hasRank(rank) ? `RANK #${rank}` : null, horseCaps(fee) || null].filter(Boolean).join(" · ");
+// "RANK #7", or "UNRANKED".
+function rankLabel(rank) {
+  return hasRank(rank) ? `RANK #${rank}` : "UNRANKED";
 }
 
 const STATUS_ORDER = ["MG1W", "G1W", "MGSW", "G2W", "G3W", "MSW", "SW"];
@@ -84,10 +84,6 @@ function HypomatingInner() {
   const params = useSearchParams();
   const sireFromPage = params.get("sire") || "";
   const [mare, setMare] = useState(sireFromPage ? "" : (params.get("mare") || ""));
-  const [surface, setSurface] = useState("neither");
-  const [maxFee, setMaxFee] = useState("");
-  const [region, setRegion] = useState("");
-  const [regions, setRegions] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState(null);
@@ -100,9 +96,14 @@ function HypomatingInner() {
   const [sireCrosses, setSireCrosses] = useState(null);
   const [yearChoices, setYearChoices] = useState(null);
   const [restored, setRestored] = useState(false);
+  const [savedFoals, setSavedFoals] = useState([]);
 
+  // Hypofoals saved on this device (and synced to the account when signed in).
   useEffect(() => {
-    apiGet("/api/stallions/regions").then((d) => setRegions(d.regions || [])).catch(() => setRegions([]));
+    const refresh = () => setSavedFoals(loadBarn().hypofoals || []);
+    refresh();
+    window.addEventListener("crossr-barn", refresh);
+    return () => window.removeEventListener("crossr-barn", refresh);
   }, []);
 
   useEffect(() => {
@@ -110,9 +111,6 @@ function HypomatingInner() {
     const saved = loadHypomatingSession();
     if (saved?.result) {
       setMare(saved.mare || "");
-      setSurface(saved.surface || "neither");
-      setRegion(saved.region || "");
-      setMaxFee(saved.maxFee || "");
       setResult(saved.result);
       setOpenLineage(saved.openLineage || null);
       setLineageData(saved.lineage || null);
@@ -148,14 +146,9 @@ function HypomatingInner() {
     setSireCrosses(null);
     setYearChoices(null);
     try {
-      const data = await apiPost("/api/hypomating/suggest", {
-        mare: mareName,
-        surface,
-        max_fee: maxFee ? Number(maxFee) : null,
-        region: region || null,
-      });
+      const data = await apiPost("/api/hypomating/suggest", { mare: mareName });
       setResult(data);
-      saveHypomatingSession({ mare: mareName, surface, maxFee, region, result: data });
+      saveHypomatingSession({ mare: mareName, result: data });
     } catch (e) {
       if (e.status === 409 && e.detail?.error === "ambiguous_year") {
         setYearChoices(e.detail);
@@ -178,15 +171,10 @@ function HypomatingInner() {
     setLineageLoading(true);
     setError("");
     try {
-      const data = await apiGet(
-        `/api/hypomating/lineage/${encodeURIComponent(name)}?${new URLSearchParams({
-          ...(maxFee ? { max_fee: maxFee } : {}),
-          ...(region ? { region } : {}),
-        })}`,
-      );
+      const data = await apiGet(`/api/hypomating/lineage/${encodeURIComponent(name)}`);
       setLineageData(data);
       saveHypomatingSession({
-        mare, surface, maxFee, region, result, report,
+        mare, result, report,
         lineage: data, openLineage: name,
       });
     } catch (e) {
@@ -204,12 +192,28 @@ function HypomatingInner() {
     try {
       const data = await apiPost("/api/hypomating/report", { sire, dam: result.mare });
       setReport(data);
-      saveHypofoal({ foal_name: data.foal_name, sire, dam: data.dam });
+      if (data?.foal_name) saveHypofoal({ foal_name: data.foal_name, sire, dam: result.mare });
       saveHypomatingSession({
-        mare, surface, maxFee, region, result, lineage: lineageData, openLineage, report: data,
+        mare, result, lineage: lineageData, openLineage, report: data,
       });
     } catch (e) {
       setError(e.message);
+    } finally {
+      setReportLoading(false);
+    }
+  }
+
+  async function openSaved(entry) {
+    if (!entry?.sire || !entry?.dam) {
+      setError("This saved hypofoal is missing its sire or dam.");
+      return;
+    }
+    setReportLoading(true);
+    setError("");
+    try {
+      setReport(await apiPost("/api/hypomating/report", { sire: entry.sire, dam: entry.dam }));
+    } catch (e) {
+      setError(e.message || "Could not load this hypofoal.");
     } finally {
       setReportLoading(false);
     }
@@ -225,8 +229,6 @@ function HypomatingInner() {
     (o) => !suggestionKeys.has(String(o.name).toUpperCase()),
   );
   const extraLineageGroups = (result?.lineage_groups || []).filter((g) => !suggestionNames.has(g.anchor));
-  const overBudgetGroups = extraLineageGroups.filter((g) => g.over_budget);
-  const otherLineageGroups = extraLineageGroups.filter((g) => !g.over_budget);
 
   if (sireFromPage) {
     return (
@@ -277,7 +279,7 @@ function HypomatingInner() {
         onBack={() => {
           setReport(null);
           saveHypomatingSession({
-            mare, surface, maxFee, region, result, lineage: lineageData, openLineage, report: null,
+            mare, result, lineage: lineageData, openLineage, report: null,
           });
         }}
       />
@@ -292,30 +294,6 @@ function HypomatingInner() {
           <div className="field">
             <label>ENTER YOUR BROODMARE NAME</label>
             <input value={mare} onChange={(e) => setMare(e.target.value)} required />
-          </div>
-          <div className="field">
-            <label>MAX STUD FEE</label>
-            <input value={maxFee} onChange={(e) => setMaxFee(e.target.value)} placeholder="Max stud fee" inputMode="numeric" />
-          </div>
-          <div className="field">
-            <label>SURFACE PREFERENCE</label>
-            <div className="surfaces">
-              {["dirt", "turf", "neither"].map((s) => (
-                <label key={s}>
-                  <input type="radio" name="surface" checked={surface === s} onChange={() => setSurface(s)} />
-                  {horseCaps(s)}
-                </label>
-              ))}
-            </div>
-          </div>
-          <div className="field">
-            <label>STANDING LOCATION</label>
-            <select value={region} onChange={(e) => setRegion(e.target.value)}>
-              <option value="">Anywhere</option>
-              {regions.map((r) => (
-                <option key={r.region} value={r.region}>{r.region} ({r.count})</option>
-              ))}
-            </select>
           </div>
           {yearChoices ? (
             <div className="field">
@@ -341,6 +319,29 @@ function HypomatingInner() {
           {error ? <p className="error">{error}</p> : null}
           <button className="primary" disabled={loading}>{loading ? "SEARCHING CROSSES…" : "FIND STALLIONS"}</button>
         </form>
+      ) : null}
+      {!result ? (
+        <div className="panel saved-hypofoals">
+          <h4>SAVED HYPOFOALS</h4>
+          {savedFoals.length === 0 ? (
+            <p className="empty">Every hypofoal you create is saved here.</p>
+          ) : null}
+          {savedFoals.map((h) => (
+            <div key={h.foal_name} className="saved-hypofoal-row">
+              <button type="button" className="ghost catalog-btn hypofoal-barn-btn" onClick={() => openSaved(h)}>
+                {horseCaps(h.sire)} × {horseCaps(h.dam)}
+              </button>
+              <button
+                type="button"
+                className="ghost saved-hypofoal-remove"
+                aria-label={`Remove ${horseCaps(h.sire)} × ${horseCaps(h.dam)}`}
+                onClick={() => removeHypofoal(h.foal_name)}
+              >
+                REMOVE
+              </button>
+            </div>
+          ))}
+        </div>
       ) : (
         <div>
           <button
@@ -384,24 +385,10 @@ function HypomatingInner() {
             <div>
               <div className="panel">
                 <h4>SUGGESTED STALLIONS</h4>
-                {overBudgetGroups.length ? (
-                  <p className="over-budget-note">
-                    {overBudgetGroups.slice(0, 4).map((g) => horseCaps(g.anchor)).join(", ")}
-                    {overBudgetGroups.length > 4 ? ` and ${overBudgetGroups.length - 4} more` : ""}
-                    {overBudgetGroups.length === 1 ? " is" : " are"} over your budget.{" "}
-                    <a href="#over-budget">See their related sires in budget ↓</a>
-                  </p>
-                ) : null}
                 {(result.suggestions || []).length === 0 ? (
                   <p className="empty">
-                    {maxFee || region
-                      ? `No stallions${region ? ` standing in ${region}` : ""}${maxFee ? " under that fee" : ""}.`
-                      : "No standing stallions matched this mare."}
-                    {extraLineageGroups.length
-                      ? " Check the alternatives below."
-                      : maxFee || region
-                        ? " Try a higher fee or another location."
-                        : ""}
+                    No standing stallions matched this mare.
+                    {extraLineageGroups.length ? " Check the alternatives below." : ""}
                   </p>
                 ) : null}
                 {(result.suggestions || []).map((s) => (
@@ -411,7 +398,7 @@ function HypomatingInner() {
                         <strong>
                           <Link href={horseHref(s.name)}>{horseCaps(s.name)}</Link>
                         </strong>
-                        <div className="parents">{rankAndFee(s.rank, s.stud_fee)}</div>
+                        <div className="parents">{rankLabel(s.rank)}</div>
                       </div>
                       <div className="suggest-actions">
                         <Link
@@ -419,7 +406,7 @@ function HypomatingInner() {
                           href={horseHref(s.name)}
                           onClick={() => {
                             saveHypomatingSession({
-                              mare, surface, maxFee, region, result,
+                              mare, result,
                               lineage: lineageData, openLineage, report,
                             });
                             recordAppView("/hypomating", "Hypomating");
@@ -478,13 +465,13 @@ function HypomatingInner() {
                             <h4>ALTERNATIVES</h4>
                             {lineageLoading ? <p className="empty">Loading lineage…</p> : null}
                             {!lineageLoading && !lineageOptions.length ? (
-                              <p className="empty">No ranked lineage options in this fee band.</p>
+                              <p className="empty">No standing relatives on the current mares-bred report.</p>
                             ) : null}
                             {lineageOptions.map((o) => (
                               <div key={o.name} className="suggest-card">
                                 <div>
                                   <Link href={horseHref(o.name)}>{horseCaps(o.name)}</Link>
-                                  <div className="parents">{rankAndFee(o.rank, o.stud_fee)}</div>
+                                  <div className="parents">{rankLabel(o.rank)}</div>
                                 </div>
                                 <div className="suggest-actions">
                                   <Link className="ghost" href={horseHref(o.name)}>SEE PROFILE</Link>
@@ -502,8 +489,7 @@ function HypomatingInner() {
                 ))}
               </div>
               {[
-                ["over-budget", "OVER YOUR BUDGET · RELATED SIRES IN BUDGET", overBudgetGroups],
-                ["alternatives", "ALTERNATIVES", otherLineageGroups],
+                ["alternatives", "ALTERNATIVES", extraLineageGroups],
               ].map(([sectionId, title, groups]) => (groups.length ? (
                 <div key={sectionId} id={sectionId} className="panel" style={{ marginTop: 12 }}>
                   <h4>{title}</h4>
@@ -513,9 +499,7 @@ function HypomatingInner() {
                         <div>
                           <strong>{horseCaps(g.anchor)}</strong>
                           <div className="parents">
-                            {g.over_budget
-                              ? `${rankAndFee(g.rank, g.stud_fee)} · OVER BUDGET`
-                              : g.variant ? "PROVEN CROSS · NOT STANDING" : "RELATED SIRES IN BUDGET"}
+                            {g.variant ? "PROVEN CROSS · NOT STANDING" : "RELATED SIRES"}
                           </div>
                         </div>
                         <button className="ghost alts-btn" type="button" onClick={() => toggleLineage(g.anchor)}>
@@ -528,13 +512,13 @@ function HypomatingInner() {
                           <h4>ALTERNATIVES</h4>
                           {lineageLoading ? <p className="empty">Loading lineage…</p> : null}
                           {!lineageLoading && !lineageOptions.length ? (
-                            <p className="empty">No ranked lineage options in this fee band.</p>
+                            <p className="empty">No standing relatives on the current mares-bred report.</p>
                           ) : null}
                           {lineageOptions.map((o) => (
                             <div key={o.name} className="suggest-card">
                               <div>
                                 <Link href={horseHref(o.name)}>{horseCaps(o.name)}</Link>
-                                <div className="parents">{rankAndFee(o.rank, o.stud_fee)}</div>
+                                <div className="parents">{rankLabel(o.rank)}</div>
                               </div>
                               <div className="suggest-actions">
                                 <Link className="ghost" href={horseHref(o.name)}>SEE PROFILE</Link>

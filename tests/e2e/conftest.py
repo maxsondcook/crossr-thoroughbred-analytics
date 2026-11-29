@@ -70,7 +70,7 @@ def _db_name(url: str) -> str:
 def test_database():
     url = os.environ.get("DATABASE_URL", "")
     if not url:
-        pytest.exit("DATABASE_URL is not set; point it at the crossr_dev database.", returncode=2)
+        pytest.skip("DATABASE_URL is not set: the end-to-end checks need a Postgres test database.")
     if _db_name(url) == "railway":
         pytest.exit("Refusing to run against the production `railway` database; use crossr_dev.", returncode=2)
     return url

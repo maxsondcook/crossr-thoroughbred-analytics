@@ -1,4 +1,4 @@
-"""Licensed-only mode (CROSSR_LICENSED_ONLY=1): no model may read a file built from collected data.
+"""Licensed-only mode (CROSSR_LICENSED_ONLY=1): no model may read a file from outside the licensed sources.
 
 No data files are needed: the guard raises before anything is opened.
 """
@@ -21,7 +21,7 @@ def licensed(monkeypatch):
 
 
 @pytest.mark.parametrize("name", sorted(c.UNLICENSED))
-def test_every_collected_file_is_refused(licensed, name):
+def test_every_unlicensed_file_is_refused(licensed, name):
     with pytest.raises(c.UnlicensedData):
         c.read_csv(name)
 
@@ -38,7 +38,7 @@ def test_off_by_default(monkeypatch):
     c.read_csv("stud_fees.csv")  # no UnlicensedData
 
 
-def test_collected_inputs_are_empty(licensed):
+def test_unlicensed_inputs_are_empty(licensed):
     assert c.stud_fees().empty
     assert F.sire_graded_winners_by_year().empty
 
@@ -58,8 +58,8 @@ def test_no_model_reads_data_directly():
     assert not hits, "direct data reads:\n" + "\n".join(hits)
 
 
-def test_no_collected_file_named_outside_the_guard():
-    """A collected file's name may only appear in a c.read_csv call (or the guard's own list)."""
+def test_no_unlicensed_file_named_outside_the_guard():
+    """An unlicensed file's name may only appear in a c.read_csv call (or the guard's own list)."""
     hits = []
     for d in MODEL_DIRS:
         for f in d.rglob("*.py"):

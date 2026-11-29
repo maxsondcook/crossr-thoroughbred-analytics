@@ -1,7 +1,7 @@
 FROM node:20-alpine
 WORKDIR /app
-COPY web/package.json ./
-RUN npm install
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
 COPY web/ ./
 ARG API_INTERNAL=http://api:8000
 ENV API_INTERNAL=$API_INTERNAL

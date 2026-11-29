@@ -6,7 +6,7 @@ This module decides, from corroborating evidence, whether stallion data
 belongs to a given horse, and what kind of profile the horse should get.
 
 Evidence used, strongest first:
-  * foaling year and sire of the stud-card stallion (sire-list ranking lists
+  * foaling year and sire of the stud-card stallion (sire-ranking lists
     record both) against the horse's own pedigree;
   * the horse's recorded sex (race_horses: C, H, R, G, F, M);
   * the horse's age, and whether it was old enough to stand in the card's
@@ -69,7 +69,7 @@ _CARD_IDS: tuple[float, dict] | None = None
 
 
 def card_identities() -> dict[str, set[tuple[int | None, str]]]:
-    """name_key -> {(foaling_year, sire_key)} from the sire-list ranking lists."""
+    """name_key -> {(foaling_year, sire_key)} from the sire-ranking lists."""
     global _CARD_IDS
     version = sample_db.table_version("stallion_rankings")
     with _lock:
@@ -126,17 +126,12 @@ _ABROAD = re.compile(
 
 
 def stands_in_north_america(card: dict | None) -> bool:
-    """True when the stud card's fee is in US/Canadian dollars, or (no fee
-    currency) its farm location names a US state or Canadian province."""
+    """True when the stud card's location (the mares-bred report's state or province, or a farm
+    address) names a US state or Canadian province and no country abroad."""
     if not card:
         return False
-    # sire-list lists some overseas stallions with a dollar conversion of the fee
-    # (American Pharoah: "$25,850", Shizunai Stallion Station, JPN): the farm wins.
     if _ABROAD.search(str(card.get("Farm") or "")):
         return False
-    currency = str(card.get("Stud Fee Currency") or "").upper()
-    if currency:
-        return currency in ("USD", "CAD")
     return bool(_NA_PLACES.search(str(card.get("Farm") or "")))
 
 
@@ -195,9 +190,9 @@ _PARENTS: tuple[int, dict, dict] | None = None
 def _parent_index():
     """(sire counts, dam counts) keyed by "NAME (YEAR)" and by bare name for undated labels."""
     global _PARENTS
-    import main  # the API's shared pedigree map
+    import pedigree_utils  # the API's shared pedigree map
 
-    db = main.PEDIGREE_DATABASE
+    db = pedigree_utils.PEDIGREE_DATABASE
     with _lock:
         if _PARENTS and _PARENTS[0] == len(db):
             return _PARENTS[1], _PARENTS[2]
@@ -298,20 +293,20 @@ def classify(facts: dict, card: dict | None = None) -> dict:
     stallion_status = None
     if is_stallion:
         latest = _year(card.get("Latest Season")) if card else None
-        fee_text = " ".join(str(card.get(k) or "") for k in ("Stud Fee Display", "Status", "Notes")).lower() if card else ""
+        status_text = " ".join(str(card.get(k) or "") for k in ("Status", "Notes")).lower() if card else ""
         from crossr_core import stallion_status as _status
 
         override = _status.override_for(facts.get("name") or "", facts.get("year"))
         if override and override["status"] in _status.OFF_DUTY:
             stallion_status = "deceased" if override["status"] == "deceased" else "pensioned"
-        elif re.search(r"\b(died|dead|deceased|euthani[sz]ed)\b", fee_text):
+        elif re.search(r"\b(died|dead|deceased|euthani[sz]ed)\b", status_text):
             stallion_status = "deceased"
-        elif re.search(r"\b(pensioned|retired)\b", fee_text):
+        elif re.search(r"\b(pensioned|retired)\b", status_text):
             stallion_status = "pensioned"
         elif card and latest and latest >= current_year() - 1:
             stallion_status = "active"
         elif card:
-            stallion_status = "inactive"   # no current advertised fee (pensioned, dead or exported)
+            stallion_status = "inactive"   # no recent season (pensioned, dead or exported)
         else:
             stallion_status = "historical"
     if code in GELDING:

@@ -1,20 +1,18 @@
 """Synthetic portfolio catalog.
 
-Every horse, fee, race, cross, and sale in this module is invented for the
+Every horse, race, cross, and sale in this module is invented for the
 demonstration. Names are not aliases for real Thoroughbreds. Nothing here is
 read from Postgres, and a miss returns an empty result rather than falling
 through to the historical database.
 
 The mating ranker and the inbreeding report call the same pure functions the
-private app uses (crossr_core.roles is unrelated; main.compute_inbreeding),
+private app uses (crossr_core.roles is unrelated; pedigree_utils.compute_inbreeding),
 but only on these trees.
 """
 
 from __future__ import annotations
 
-import math
 import re
-from typing import Any
 
 DISCLOSURE = (
     "Synthetic portfolio catalog. These records were written for the demonstration. "
@@ -23,8 +21,6 @@ DISCLOSURE = (
 
 # Interval width matches the published held-out noise in docs/sales-model.md
 # (an 80% range of about 3.8x). The center is not a fitted forecast.
-_Z80 = 1.2815515655446004
-_SIGMA = math.log(3.8) / _Z80
 
 UPCOMING_ID = "northwind-november-2026"
 UPCOMING_TITLE = "Northwind November Breeding Stock Sale (2026)"
@@ -172,8 +168,6 @@ def _stallion_card(**kwargs) -> dict:
         "legacy_progeny": {},
     }
     base.update(kwargs)
-    fee = base.get("stud_fee_num") or 0
-    base["stud_fee"] = f"${fee:,}" if fee else "Private / N/A"
     base["badge"] = "Pensioned" if base.get("status") == "pensioned" else "Active"
     return base
 
@@ -189,31 +183,31 @@ HORSES: list[dict] = [
         {"name": "Chorus Key", "year": "2019", "sex": "F", "status": "G1W", "damsire": "Lumen Code", "earnings": 640000},
         {"name": "Northwind Colt", "year": "2025", "sex": "C", "status": "", "damsire": "Cedar Banner", "earnings": 0},
     ], stallion=_stallion_card(
-        farm="Northwind Stud", year_foaled=2014, entered_stud=2018, stud_fee_num=25000, rank=1,
+        farm="Northwind Stud", year_foaled=2014, entered_stud=2018, rank=1,
         mares_bred_2026=96, crop="Mature stallion", surface="Dirt", sire="Lantern Code", dam="Harbor Belle",
         progeny_racing={"Crops": 6, "Foals": 180, "Starters": 120, "Blacktype Winners": 14, "Graded Blacktype Winners": 4, "Starters %": "67%"},
         progeny_earnings={"Earnings": 9200000, "Avg Earnings Index": 1.48},
     )),
     _horse(_CEDAR, sex="H", profile_type="stallion", stallion=_stallion_card(
-        farm="Red Maple Farm", year_foaled=2008, entered_stud=2012, stud_fee_num=15000, rank=2,
+        farm="Red Maple Farm", year_foaled=2008, entered_stud=2012, rank=2,
         mares_bred_2026=74, crop="Mature stallion", surface="Turf", sire="Lumen Code", dam="Banner Day",
         progeny_racing={"Crops": 10, "Foals": 310, "Starters": 210, "Blacktype Winners": 18, "Graded Blacktype Winners": 5},
         progeny_earnings={"Earnings": 12100000, "Avg Earnings Index": 1.31},
     )),
     _horse(_LUMEN, sex="H", profile_type="stallion", stallion=_stallion_card(
-        farm="Glass Hill", year_foaled=2001, entered_stud=2005, stud_fee_num=40000, rank=3,
+        farm="Glass Hill", year_foaled=2001, entered_stud=2005, rank=3,
         mares_bred_2026=110, crop="Mature stallion", surface="Both", sire="Glass Hill", dam="Code Review",
         progeny_racing={"Crops": 16, "Foals": 900, "Starters": 640, "Blacktype Winners": 52, "Graded Blacktype Winners": 16},
         progeny_earnings={"Earnings": 41000000, "Avg Earnings Index": 1.72},
     )),
     _horse(_IRON, sex="H", profile_type="stallion", stallion=_stallion_card(
-        farm="Northwind Stud", year_foaled=2016, entered_stud=2020, stud_fee_num=8500, rank=4,
+        farm="Northwind Stud", year_foaled=2016, entered_stud=2020, rank=4,
         mares_bred_2026=48, crop="Young stallion", surface="Dirt", sire="Harbor Mischief", dam="Iron Chorus",
         progeny_racing={"Crops": 3, "Foals": 70, "Starters": 28, "Blacktype Winners": 2, "Graded Blacktype Winners": 0},
         progeny_earnings={"Earnings": 1400000, "Avg Earnings Index": 1.05},
     )),
     _horse(_PAPER, sex="H", profile_type="stallion", stallion=_stallion_card(
-        farm="Quiet Pages", year_foaled=1999, entered_stud=2003, stud_fee_num=0, rank=5,
+        farm="Quiet Pages", year_foaled=1999, entered_stud=2003, rank=5,
         mares_bred_2026=0, crop="Pensioned", surface="Dirt", status="pensioned",
         sire="Trail Marker", dam="Paper Chorus",
         progeny_racing={"Crops": 18, "Foals": 700, "Starters": 500, "Blacktype Winners": 22, "Graded Blacktype Winners": 6},
@@ -239,7 +233,7 @@ HORSES: list[dict] = [
         {"race_date": "2022-05-14", "track": "Northwind Park", "race_name": "Synthetic Oaks", "place": "1", "grade": "1", "class": "G1", "earnings": 300000},
     ]),
     _horse(_LEDGER_OLD, sex="H", profile_type="stallion", stallion=_stallion_card(
-        farm="Quiet Pages", year_foaled=2002, entered_stud=2006, stud_fee_num=0, rank=9,
+        farm="Quiet Pages", year_foaled=2002, entered_stud=2006, rank=9,
         mares_bred_2026=0, status="inactive", surface="Dirt", sire="Ledger Book", dam="Old Margin",
         badge="Historical",
     )),
@@ -341,8 +335,6 @@ def stallion_rows() -> list[dict]:
             "name": horse["name"],
             "sire": card.get("sire"),
             "dam": card.get("dam"),
-            "stud_fee": card.get("stud_fee"),
-            "stud_fee_num": card.get("stud_fee_num") or 0,
             "farm": card.get("farm"),
             "mares_bred_2026": card.get("mares_bred_2026"),
             "entered_stud": card.get("entered_stud"),
@@ -365,11 +357,6 @@ def stallions(**filters) -> dict:
         if query and query not in _clean(row["name"]) and query not in _clean(row["key"]):
             continue
         if farm and farm not in (row.get("farm") or "").lower():
-            continue
-        fee = row.get("stud_fee_num") or 0
-        if filters.get("min_fee") is not None and fee < int(filters["min_fee"]):
-            continue
-        if filters.get("max_fee") is not None and fee > int(filters["max_fee"]):
             continue
         kept.append(row)
     return _scope({"stallions": kept, "total": len(kept), "source": "synthetic_portfolio", "ms": 0})
@@ -449,20 +436,19 @@ def _stud_book(card: dict | None) -> list[dict]:
     if not card or not card.get("entered_stud"):
         return []
     year = int(card["entered_stud"])
-    fee = card.get("stud_fee") or "Private / N/A"
     mares = card.get("mares_bred_2026") or 0
     return [
-        {"year": year, "stud_fee": fee, "mares_bred": max(mares - 10, 0), "live_foal_pct": "74%"},
-        {"year": 2025, "stud_fee": fee, "mares_bred": card.get("mares_bred_2025") or mares, "live_foal_pct": card.get("live_foal_2025")},
-        {"year": 2026, "stud_fee": fee, "mares_bred": mares, "live_foal_pct": None},
+        {"year": year, "mares_bred": max(mares - 10, 0), "live_foal_pct": "74%"},
+        {"year": 2025, "mares_bred": card.get("mares_bred_2025") or mares, "live_foal_pct": card.get("live_foal_2025")},
+        {"year": 2026, "mares_bred": mares, "live_foal_pct": None},
     ]
 
 
 def _inbreeding(tree: dict) -> dict:
     try:
-        import main
+        import pedigree_utils
         # Empty map: do not expand a leaf from the historical pedigree cache.
-        return main.compute_inbreeding(tree, pedigree_db={})
+        return pedigree_utils.compute_inbreeding(tree, pedigree_db={})
     except Exception:
         return {"cross_inbreeding": [], "sire_side_linebreeding": [], "dam_side_linebreeding": [], "coefficient": 0, "coefficient_pct": 0}
 
@@ -476,14 +462,13 @@ def breeding(name: str, limit: int = 10) -> dict:
     if horse["profile_type"] in ("broodmare", "racing_female"):
         rows = []
         for stallion in stallion_rows():
-            if stallion["name"] == horse["name"] or (stallion.get("stud_fee_num") or 0) <= 0:
+            if stallion["name"] == horse["name"] or stallion.get("badge") == "Pensioned":
                 continue
             if _clean(stallion["name"]) in _ancestors(horse["tree"]):
                 continue
             rows.append({
                 "name": stallion["name"],
                 "location": stallion.get("farm"),
-                "stud_fee": stallion.get("stud_fee"),
                 "evidence": "Synthetic graded cross" if stallion["name"] == "Harbor Mischief" else "Catalog alternative",
             })
         return _scope({"kind": "suggested_stallions", "rows": rows[:limit]})
@@ -494,7 +479,6 @@ def breeding(name: str, limit: int = 10) -> dict:
         rows.append({
             "name": stallion["name"],
             "location": stallion.get("farm"),
-            "stud_fee": stallion.get("stud_fee"),
             "similarity": 36 if stallion["name"] != "Harbor Mischief" else 52,
         })
     return _scope({"kind": "similar_stallions", "rows": rows[:limit]})
@@ -529,8 +513,6 @@ def _suggestion(stallion: dict, mare: dict) -> dict:
     return {
         "name": stallion["name"],
         "rank": stallion.get("rank"),
-        "stud_fee": stallion.get("stud_fee"),
-        "stud_fee_num": stallion.get("stud_fee_num") or 0,
         "surface": stallion.get("surface"),
         "has_lineage": stallion["name"] == "Harbor Mischief",
         "crosses": [cross] if cross else [],
@@ -538,13 +520,13 @@ def _suggestion(stallion: dict, mare: dict) -> dict:
         "reasons_by_tier": {
             "Cross": [
                 "Synthetic graded-stakes cross: daughters of Lumen Code have one portfolio G1 winner by Harbor Mischief."
-            ] if cross else ["No synthetic graded cross on file. Ranked as a fee and surface alternative."],
+            ] if cross else ["No synthetic graded cross on file. Ranked as a surface alternative."],
             "Constraint": ["Stallions already in the mare's three-generation pedigree are excluded."],
         },
     }
 
 
-def suggest(mare: str, surface: str = "neither", min_fee: int | None = None, max_fee: int | None = None, region: str | None = None) -> dict:
+def suggest(mare: str, surface: str = "neither", region: str | None = None) -> dict:
     horse, ambiguous = _find(mare)
     if ambiguous:
         return {"error": "ambiguous_year", "mare": ambiguous["name"], "years": ambiguous["years"]}
@@ -553,14 +535,9 @@ def suggest(mare: str, surface: str = "neither", min_fee: int | None = None, max
     present = _ancestors(horse["tree"])
     suggestions = []
     for stallion in stallion_rows():
-        fee = stallion.get("stud_fee_num") or 0
-        if fee <= 0 or stallion.get("badge") == "Pensioned":
+        if stallion.get("badge") == "Pensioned":
             continue
         if _clean(stallion["name"]) in present:
-            continue
-        if min_fee is not None and fee < int(min_fee):
-            continue
-        if max_fee is not None and fee > int(max_fee):
             continue
         if region and region.lower().startswith("new") and stallion["farm"] != "Quiet Pages":
             continue
@@ -581,10 +558,8 @@ def suggest(mare: str, surface: str = "neither", min_fee: int | None = None, max
         "damsire": damsire,
         "surface": surface,
         "suggestions": suggestions,
-        "lineage_groups": [{
-            "anchor": "Harbor Mischief",
-            "over_budget": bool(max_fee is not None and 25000 > int(max_fee)),
-        }] if any(row["name"] == "Harbor Mischief" for row in suggestions) or (max_fee and int(max_fee) < 25000) else [],
+        "lineage_groups": [{"anchor": "Harbor Mischief", "variant": False}]
+        if any(row["name"] == "Harbor Mischief" for row in suggestions) else [],
         "broodmare": {
             "mare": horse["name"],
             "pedigree": _trim(horse["tree"]),
@@ -595,18 +570,16 @@ def suggest(mare: str, surface: str = "neither", min_fee: int | None = None, max
         },
         "method": (
             "Rule-based ranker on the synthetic catalog: graded-stakes cross first, "
-            "then stud fee, surface, and a kinship exclusion for ancestors already in the mare."
+            "then rank, surface, and a kinship exclusion for ancestors already in the mare."
         ),
     })
 
 
-def lineage(stallion: str, max_fee: int | None = None) -> dict:
+def lineage(stallion: str) -> dict:
     options = []
     for row in stallion_rows():
         if row["name"] == "Iron Lantern" and _clean(stallion) == _clean("Harbor Mischief"):
-            if max_fee is not None and (row.get("stud_fee_num") or 0) > int(max_fee):
-                continue
-            options.append({"name": row["name"], "rank": row["rank"], "stud_fee": row["stud_fee"], "relation": "Son"})
+            options.append({"name": row["name"], "rank": row["rank"], "relation": "Son"})
     return _scope({"stallion": stallion, "options": options})
 
 
@@ -660,29 +633,10 @@ def report(sire: str, dam: str) -> dict:
         "similar_stallions": [
             {"name": "Iron Lantern", "similarity": 62, "similarity_label": "Son of the sire"},
         ],
-        "method": "Pedigree is the sire tree over the dam tree. Inbreeding is main.compute_inbreeding on that tree.",
+        "method": "Pedigree is the sire tree over the dam tree. Inbreeding is pedigree_utils.compute_inbreeding on that tree.",
     })
 
 
-def _price_band(median: int) -> dict:
-    return {
-        "median": median,
-        "low": round(median / math.exp(0.67448975 * _SIGMA)),
-        "high": round(median * math.exp(0.67448975 * _SIGMA)),
-        "p10": round(median / 3.8),
-        "p90": round(median * 3.8),
-        "boom_pct": 1.8,
-        "in_sample": False,
-        "illustrative": True,
-        "note": (
-            "Illustrative interval on a synthetic lot. The 80% width matches the published "
-            "held-out noise level in docs/sales-model.md. This center was not fit on historical sales, "
-            "and the published R² and AUC figures were not reproduced in this run."
-        ),
-    }
-
-
-_YEARLING_BAND = _price_band(75000)
 
 LOTS = {
     UPCOMING_ID: [
@@ -728,10 +682,8 @@ LOTS = {
             "catalog_title": UPCOMING_TITLE,
             "birth_year": 2025,
             "hip_pct": 0.05,
-            "filter_price": _YEARLING_BAND["median"],
-            "filter_price_source": "expected_market_mid",
-            "filter_price_low": _YEARLING_BAND["low"],
-            "filter_price_high": _YEARLING_BAND["high"],
+            "filter_price": None,
+            "filter_price_source": "unknown",
         },
     ],
 }
@@ -821,14 +773,6 @@ def lot_detail(lot_id: int) -> dict | None:
         "female_family": [],
         "similar_crosses": [],
         "auction_history": [],
-        "expected_market": {
-            "label": "$75,000",
-            "show_projected_price": True,
-            "show_projected_value": False,
-            "sold_as": "Yearling",
-            "sales_model": {"in_sample": False, "illustrative": True, "note": _YEARLING_BAND["note"]},
-        },
-        "market_prediction": {"boom_pct": _YEARLING_BAND["boom_pct"], "median": 180000, "illustrative": True},
     })
 
 
@@ -865,7 +809,6 @@ def upcoming_lot(catalog_id: str, hip: str) -> dict | None:
         return None
     subject, _ = _find(lot["name"])
     yearling = lot.get("sold_as_kind") == "Yearling"
-    band = _YEARLING_BAND if yearling else None
     payload = {
         "lot": lot,
         "pedigree": _trim(subject["tree"]) if subject else None,
@@ -883,24 +826,6 @@ def upcoming_lot(catalog_id: str, hip: str) -> dict | None:
             "price_raw": "$180,000",
             "price_num": 180000,
         }] if yearling else [],
-        "expected_market": {
-            "label": f"${band['median']:,}" if band else "Broodmare catalog — price model is for yearlings and weanlings",
-            "show_projected_price": bool(band),
-            "show_projected_value": bool(band),
-            "sold_as": lot.get("sold_as_kind"),
-            "sales_model": {"in_sample": False, "illustrative": True, "note": (band or _YEARLING_BAND)["note"]},
-            "low": None if not band else band["low"],
-            "high": None if not band else band["high"],
-        },
-        "market_prediction": None if not band else {
-            "boom_pct": band["boom_pct"],
-            "median": band["median"],
-            "p25": band["low"],
-            "p75": band["high"],
-            "p10": band["p10"],
-            "p90": band["p90"],
-            "illustrative": True,
-        },
     }
     return _scope(payload)
 
@@ -993,8 +918,3 @@ def weekly(kind: str) -> dict:
 
 def known_names() -> set[str]:
     return {horse["clean"] for horse in HORSES}
-
-
-def illustrates_price_model() -> dict[str, Any]:
-    """The numbers the sale page shows, with the disclosure attached."""
-    return dict(_YEARLING_BAND)

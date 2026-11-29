@@ -36,7 +36,7 @@ function saleHeading(title, year) {
 }
 
 /**
- * Shared hypofoal detail surface (Create hypofoal + Barn).
+ * Shared hypofoal detail view (Create hypofoal and saved hypofoals).
  * Panels: Pedigree, Female Family, Similar Successful Crosses,
  * Similar Auction Results, Current-day stallions similarity.
  */
@@ -206,7 +206,6 @@ export default function HypofoalDetail({ report, onBack = null, loading = false,
                     <th>STALLION</th>
                     <th>SIMILARITY</th>
                     <th>RANK</th>
-                    <th>STUD FEE</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -217,7 +216,6 @@ export default function HypofoalDetail({ report, onBack = null, loading = false,
                       </td>
                       <td>{row.similarity != null ? `${row.similarity}%` : "—"}</td>
                       <td>{row.rank && String(row.rank).toUpperCase() !== "N/A" ? `#${row.rank}` : "—"}</td>
-                      <td className="money">{horseCaps(row.stud_fee) || "—"}</td>
                     </tr>
                   ))}
                 </tbody>

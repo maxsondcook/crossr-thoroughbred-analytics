@@ -14,7 +14,6 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import ebv_v2 as E
 import features as F
 import market_growth as MG
 import obs_2yo as O
@@ -154,15 +153,6 @@ def test_obs_helpers_use_earlier_years_only():
     assert eff.tolist() == pytest.approx([1.0, 1.5])
     fee = O.latest_before(src, "sire_n", "log_fee", d, "sire_n", "fee")
     assert fee.tolist() == [9.0, 9.5]
-
-
-def test_mare_record_excludes_the_foal_itself_and_later_sales():
-    rows = pd.DataFrame({"dam_key": ["M", "M"], "birth_year": [2020, 2021], "sale_year": [2021, 2022]}, index=[1, 2])
-    foals = pd.DataFrame({"dam_key": ["M", "M", "M", "M"], "f_birth": [2018, 2020, 2020, 2021],
-                          "f_year": [2019, 2021, 2022, 2022], "beat": [1.0, 2.0, 2.0, 9.0]})
-    out = E.earlier_foals(rows, foals, "beat", "b")
-    assert out.loc[1].tolist() == [1.0, 1]        # the 2020 foal is this lot itself: excluded
-    assert out.loc[2].tolist() == [1.5, 2]        # 2018 and 2020 foals; the 2021 foal is itself
 
 
 def test_growth_forecast_fits_on_earlier_years_only():

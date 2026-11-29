@@ -1,6 +1,6 @@
 """Upcoming-sale catalogs (Upcoming and Analyzed), stored in Postgres.
 
-scripts/load_railway.py loads each "Upcoming Sales/*.csv" and "Analyzed Sales/
+A catalog loader puts each "Upcoming Sales/*.csv" and "Analyzed Sales/
 analyzed_*.csv" file into upcoming_catalogs / upcoming_catalog_rows (id = file
 name without .csv; one JSON object per CSV row). Starred hips and notes live in
 upcoming_lot_marks and override the catalog's own STARRED / NOTES columns.
@@ -9,6 +9,15 @@ import re
 import time
 
 from crossr_core import railway_db
+
+def kind_from_foaling_age(birth_year, sale_year) -> str:
+    """Weanling / Yearling / Two-Year-Old from the foaling year and the sale year; "" if unknown."""
+    try:
+        age = int(str(sale_year)[:4]) - int(str(birth_year)[:4])
+    except (TypeError, ValueError):
+        return ""
+    return {0: "Weanling", 1: "Yearling", 2: "Two-Year-Old"}.get(age, "")
+
 
 _ID_RE = re.compile(r"[A-Za-z0-9._()\- ]+")
 _PLACEHOLDER_NAME = re.compile(r"^(?:hip\s*\d+|\d{4}-)", re.I)
@@ -192,12 +201,7 @@ def _sold_as(row, birth_year=None, sale_year=None):
     if mapped:
         return mapped
     # Foaling age vs catalog year when the CSV leaves sold-as blank.
-    try:
-        from crossr_core.projections import kind_from_foaling_age
-
-        return kind_from_foaling_age(birth_year, sale_year) or ""
-    except Exception:
-        return ""
+    return kind_from_foaling_age(birth_year, sale_year)
 
 
 def _lot_from_row(row, sale_year=None):
@@ -310,15 +314,6 @@ def _base_lots(catalog_id):
         lot["sale_year"] = sale_year
         if lot["hip"] or lot["name"]:
             lots.append(lot)
-    # Catalog modal age fills any remaining blank sold_as (mixed/untitled sales).
-    try:
-        from crossr_core import projections as proj_svc
-
-        proj_svc.annotate_lot_kinds(
-            lots, sale_year=sale_year, catalog_title=str(catalog_id or "")
-        )
-    except Exception:
-        pass
     lots.sort(key=lambda lot: (_hip_sort(lot["hip"]), lot["hip"]))
     _LOTS_CACHE[catalog_id] = (stamp, lots)
     return lots

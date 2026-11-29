@@ -1,7 +1,7 @@
 """One-time guest links (crossr_core/guest_pass.py).
 
 The database flow runs only against a real Postgres (DATABASE_URL set, e.g. crossr_dev):
-    scripts/pipeline/railway_env.sh crossr_dev .venv/bin/python -m pytest tests/test_guest_pass.py
+    DATABASE_URL=postgresql://.../crossr_dev python -m pytest tests/test_guest_pass.py
 """
 import os
 import re

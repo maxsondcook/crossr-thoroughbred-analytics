@@ -372,7 +372,7 @@ def auctions_for_horses(crosses, limit=40):
     if not crosses:
         return []
     import placeholder_store
-    import main
+    import pedigree_utils
 
     targets = []  # (display_name, similarity, name_key, sire_key, dam_key)
     seen = set()
@@ -384,7 +384,7 @@ def auctions_for_horses(crosses, limit=40):
         seen.add(key)
         sire = row.get("sire") or ""
         dam = row.get("dam") or ""
-        ped = main.PEDIGREE_DATABASE.get(main.clean_horse_name(name)) or {}
+        ped = pedigree_utils.PEDIGREE_DATABASE.get(pedigree_utils.clean_horse_name(name)) or {}
         year_match = re.search(r"\((\d{4})\)", str(ped.get("Horse") or ""))
         foal_year = row.get("year") or (year_match.group(1) if year_match else "")
         if not sire or not dam:

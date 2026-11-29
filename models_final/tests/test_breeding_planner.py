@@ -123,18 +123,18 @@ def test_every_recommendation_respects_the_price_cap_and_inbreeding_limit():
     assert res.attrs["removed"]["price_cap"] >= 1 and res.attrs["removed"]["inbreeding"] >= 1
 
 
-def test_inbreeding_is_main_compute_inbreeding(monkeypatch):
-    """The check uses main.compute_inbreeding, on the foal's tree only (no database expansion)."""
-    import main
+def test_inbreeding_uses_pedigree_utils(monkeypatch):
+    """The check uses pedigree_utils.compute_inbreeding, on the foal's tree only (no database expansion)."""
+    import pedigree_utils
 
     calls = []
-    real = main.compute_inbreeding
+    real = pedigree_utils.compute_inbreeding
 
     def spy(tree, pedigree_db=None):
         calls.append((tree, pedigree_db))
         return real(tree, pedigree_db)
 
-    monkeypatch.setattr(main, "compute_inbreeding", spy)
+    monkeypatch.setattr(pedigree_utils, "compute_inbreeding", spy)
     res = plan()
     assert len(calls) == len(res)
     assert all(db == {} for _, db in calls)

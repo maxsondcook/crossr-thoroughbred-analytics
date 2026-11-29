@@ -37,7 +37,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-API = "https://your-api.example.com"
+API = os.environ.get("CROSSR_API_URL", "http://127.0.0.1:8000")
 JUNK = re.compile(r"^(n/?a|#n/?a|undefined|nan|null|none|\[object object\])$", re.I)
 GRADE_IN_NAME = re.compile(r"\(\s*(gr\.?|grade|g)\s*[123]\s*\)", re.I)
 
@@ -70,7 +70,7 @@ DB_CHECKS = [
                count(*) FILTER (WHERE career IS NOT NULL AND seasons IS NOT NULL),
                (array_agg(horse_id || ': career ' || career || ' vs seasons ' || seasons)
                   FILTER (WHERE career IS NOT NULL AND seasons IS NOT NULL AND abs(career - seasons) > greatest(100, 0.01 * career)))[1:5]
-        FROM s""", 50, "small gaps are seasons the collector hasn't refreshed"),
+        FROM s""", 50, "small gaps are seasons not refreshed yet"),
     ("race seasons before the horse could race", """
         SELECT count(*) FILTER (WHERE s.year::int < substring(h.foal_year from '^[0-9]{4}')::int + 2), count(*),
                (array_agg(h.display_name || ' (' || h.foal_year || ') raced ' || s.year)
@@ -94,13 +94,6 @@ DB_CHECKS = [
         SELECT count(*) FILTER (WHERE coalesce(hip, '') IN ('', 'N/A')), count(*),
                (array_agg(DISTINCT source_file) FILTER (WHERE coalesce(hip, '') IN ('', 'N/A')))[1:5]
         FROM sales_lots""", 20, "a few old catalogs never had hip numbers"),
-    ("stud fee jumps over 20x in a year", """
-        WITH f AS (SELECT upper("Stallion") s, "Year"::int y,
-                          max(nullif(regexp_replace("Stud Fee", '[^0-9]', '', 'g'), '')::numeric) fee
-                   FROM stud_fees WHERE "Year" ~ '^[0-9]{4}$' AND "Stud Fee" ~ '^\\$' GROUP BY 1, 2)
-        SELECT count(*) FILTER (WHERE b.fee > 20 * a.fee OR a.fee > 20 * b.fee), count(*),
-               (array_agg(a.s || ' ' || a.y || ': ' || a.fee || ' -> ' || b.fee) FILTER (WHERE b.fee > 20 * a.fee OR a.fee > 20 * b.fee))[1:5]
-        FROM f a JOIN f b ON b.s = a.s AND b.y = a.y + 1 WHERE a.fee > 0 AND b.fee > 0""", 5, "usually a namesake's fee or a typo"),
 ]
 
 
@@ -206,7 +199,7 @@ def run_api(audit: Audit, api: str, sample: int) -> None:
             try:
                 pd = get(api, f"/api/horses/{q(p['name'])}")
             except RuntimeError:
-                continue  # an uncollected or ambiguous progeny name; not this check's concern
+                continue  # a missing or ambiguous progeny name; not this check's concern
             seasons = sum(r.get("earnings") or 0 for r in (pd.get("race_record") or []))
             if seasons and abs(seasons - p["earnings"]) > max(100, 0.01 * seasons):
                 wrong_earn.append(f"{p['name']} (by {name}): top progeny ${p['earnings']:,} vs race record ${seasons:,}")

@@ -32,7 +32,7 @@ export default function AppFrame({ children }) {
         <Nav />
         {demo ? (
           <p className="demo-banner">
-            Portfolio demonstration. Every horse, fee, race, and sale on this account is synthetic.
+            Portfolio demonstration. Every horse, race, and sale on this account is synthetic.
             It is not the historical database.
           </p>
         ) : null}

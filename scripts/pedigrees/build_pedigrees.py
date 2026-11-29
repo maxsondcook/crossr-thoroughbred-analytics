@@ -7,7 +7,7 @@ Inputs (licensed / hand-typed only):
   data/pedigrees_manual.json       the 1,218 hand-typed pedigrees (the base for autofill)
   data/crossr2_stage/horse.csv     Equibase Data Hub horses, with sire/dam registration numbers
   data/crossr2_stage/lot.csv       Keeneland / Fasig-Tipton / OBS lots: horse, sire, dam, dam's sire
-Not used: IFHA (no pedigrees) and data/pedigrees_not_manual.json (collected / generated).
+Not used: IFHA (no pedigrees) and data/pedigrees_not_manual.json (not licensed).
 
 How it works:
   1. Every horse becomes one node: name, year of birth, sire, dam. Nodes come from the hand-typed

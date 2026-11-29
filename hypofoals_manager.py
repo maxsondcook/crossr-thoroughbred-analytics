@@ -1,7 +1,6 @@
 """Saved hypothetical matings ({cross key: combined pedigree tree}) in Postgres.
 
-Stored in the ``hypofoals`` table (crossr_core.railway_db). The old hypofoals.py
-file is only read once by scripts/load_railway.py to fill that table.
+Stored in the ``hypofoals`` table (crossr_core.railway_db).
 """
 
 import threading

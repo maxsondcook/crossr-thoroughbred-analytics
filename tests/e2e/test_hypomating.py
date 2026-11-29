@@ -1,4 +1,4 @@
-"""Hypomating for the test broodmares: suggestions, fee / surface filters, and full foal reports."""
+"""Hypomating for the test broodmares: suggestions, alternatives, and full foal reports."""
 
 import pytest
 
@@ -48,7 +48,6 @@ def test_suggestions(api, mare):
     assert len(sugg) >= 3, f"{mare}: only {len(sugg)} stallion suggestions"
     for row in sugg:
         assert row.get("name"), f"{mare}: suggestion without a name"
-        assert row.get("fee_num") is not None, f"{mare}: {row.get('name')} has no stud fee"
         assert row.get("crosses") or any((row.get("reasons_by_tier") or {}).values()), (
             f"{mare}: {row.get('name')} suggested with no proven cross or reason"
         )
@@ -58,16 +57,6 @@ def test_suggestions(api, mare):
 def test_alternatives(api, mare):
     data = suggest(api, mare)
     assert data.get("lineage_groups"), f"{mare}: no sons/ancestor alternatives (lineage_groups empty)"
-
-
-@pytest.mark.parametrize("mare", BROODMARES)
-@pytest.mark.parametrize("max_fee", [50000, 15000])
-def test_fee_cap(api, mare, max_fee):
-    data = suggest(api, mare, max_fee=max_fee)
-    sugg = data.get("suggestions") or []
-    over = [(s["name"], s["fee_num"]) for s in sugg if (s.get("fee_num") or 0) > max_fee]
-    assert not over, f"{mare}: fee cap ${max_fee:,} let through {over}"
-    assert sugg or data.get("lineage_groups"), f"{mare}: nothing at all under ${max_fee:,}"
 
 
 @pytest.mark.parametrize("mare", BROODMARES)

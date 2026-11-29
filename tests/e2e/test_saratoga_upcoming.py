@@ -70,13 +70,6 @@ def test_sold_as_yearling(lots):
     assert not bad, f"hips not classed as yearlings: {fmt(bad)}"
 
 
-def test_list_expected_market_price(lots):
-    bad = [lot["hip"] for lot in lots if not lot.get("filter_price")]
-    assert not bad, f"no Expected Market price (filter_price) on hips {fmt(bad)}"
-    src = {lot.get("filter_price_source") for lot in lots}
-    assert src <= {"expected_market_mid"}, f"unexpected price sources {src}"
-
-
 # --- filters ----------------------------------------------------------------
 
 def test_filter_sex(api, lots):
@@ -144,30 +137,6 @@ def test_hip_female_family(details):
     assert not bad, f"no female family on hips {fmt(bad)}"
 
 
-def test_hip_expected_market(details):
-    def ok(d):
-        em = d.get("expected_market") or {}
-        return em.get("low") and em.get("high") and em.get("mid") and em["low"] <= em["mid"] <= em["high"]
-    bad = missing(details, ok)
-    assert not bad, f"no Expected Market range on hips {fmt(bad)}"
-
-
-def test_hip_sales_model(details):
-    bad = missing(details, lambda d: (d.get("expected_market") or {}).get("sales_model"))
-    assert not bad, f"no sales-model projection on hips {fmt(bad)}"
-
-
-def test_hip_stud_fee_at_conception(details):
-    bad = missing(details, lambda d: (d.get("expected_market") or {}).get("sire_stud_fee"))
-    assert not bad, f"no sire stud fee resolved on hips {fmt(bad)}"
-
-
-def test_hip_market_prediction(details):
-    bad = missing(details, lambda d: (d.get("market_prediction") or {}).get("ready")
-                  and (d.get("market_prediction") or {}).get("boom_pct") is not None)
-    assert not bad, f"no Boom % / market prediction on hips {fmt(bad)}"
-
-
 def test_hip_similar_crosses(details):
     bad = missing(details, lambda d: d.get("similar_crosses"))
     assert not bad, f"no successful similar crosses on hips {fmt(bad)}"
@@ -217,7 +186,6 @@ def test_past_lot_pages(api, past_catalog):
         assert d.get("comparables"), f"past hip {lot['hip']}: no comparables"
         assert d.get("sire_stats"), f"past hip {lot['hip']}: no sire stats"
         assert d.get("pedigree"), f"past hip {lot['hip']}: no pedigree"
-        assert d.get("expected_market"), f"past hip {lot['hip']}: no expected market"
 
 
 def test_sales_years_and_horse_search(api):

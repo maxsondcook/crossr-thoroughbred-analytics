@@ -1,3 +1,5 @@
 # Test tools (not needed to run the app or the models)
 pytest==9.1.1
 pytest-cov==6.2.1
+ruff==0.12.0
+httpx2==2.16.2  # FastAPI/Starlette TestClient (tests/test_demo_isolation.py and others)

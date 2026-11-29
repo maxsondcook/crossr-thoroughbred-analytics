@@ -101,9 +101,9 @@ def test_active_and_inactive_stallions():
 
 
 def test_pensioned_and_deceased_stallions():
-    pensioned = dict(CURLIN_CARD, **{"Stud Fee Display": "Pensioned"})
+    pensioned = dict(CURLIN_CARD, **{"Status": "Pensioned"})
     assert identity.classify(facts("CURLIN", 2004, sex="H"), card=pensioned)["stallion_status"] == "pensioned"
-    died = dict(CURLIN_CARD, **{"Stud Fee Display": "Died 2025"})
+    died = dict(CURLIN_CARD, **{"Notes": "Died 2025"})
     assert identity.classify(facts("CURLIN", 2004, sex="H"), card=died)["stallion_status"] == "deceased"
 
 
@@ -125,18 +125,18 @@ def test_male_without_stud_evidence_is_not_a_stallion():
 
 
 @pytest.mark.parametrize("card, expected", [
-    ({"Stud Fee Currency": "USD", "Farm": "Spendthrift Farm, KY"}, True),
-    ({"Stud Fee Currency": "CAD", "Farm": "Adena Springs North, ON"}, True),
-    ({"Stud Fee Currency": "GBP", "Farm": "Dalham Hall Stud"}, False),
-    ({"Stud Fee Currency": "EUR", "Farm": "Coolmore Stud"}, False),
-    ({"Stud Fee Currency": "JPY", "Farm": "Shizunai Stallion Station"}, False),
-    ({"Stud Fee Currency": "", "Farm": "Hill 'n' Dale Farms, Kentucky"}, True),
-    ({"Stud Fee Currency": "", "Farm": "Banstead Manor Stud"}, False),
-    # dollar-converted fee but a Japanese farm (American Pharoah, California Chrome)
-    ({"Stud Fee Currency": "USD", "Farm": "Shizunai Stallion Station, JPN"}, False),
-    ({"Stud Fee Currency": "USD", "Farm": "Arrow Stud, Japan"}, False),
-    ({"Stud Fee Currency": "USD", "Farm": "Ocala Stud, FL"}, True),
-    ({"Stud Fee Currency": "USD", "Farm": "Lane's End, Versailles, KY"}, True),
+    ({"Farm": "Spendthrift Farm, KY"}, True),
+    ({"Farm": "Adena Springs North, ON"}, True),
+    ({"Farm": "Dalham Hall Stud"}, False),
+    ({"Farm": "Coolmore Stud"}, False),
+    ({"Farm": "Shizunai Stallion Station"}, False),
+    ({"Farm": "Hill 'n' Dale Farms, Kentucky"}, True),
+    ({"Farm": "Banstead Manor Stud"}, False),
+    # Japanese farms (American Pharoah, California Chrome)
+    ({"Farm": "Shizunai Stallion Station, JPN"}, False),
+    ({"Farm": "Arrow Stud, Japan"}, False),
+    ({"Farm": "Ocala Stud, FL"}, True),
+    ({"Farm": "Lane's End, Versailles, KY"}, True),
 ])
 def test_stands_in_north_america(card, expected):
     assert identity.stands_in_north_america(card) is expected

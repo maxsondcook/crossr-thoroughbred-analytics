@@ -12,7 +12,6 @@ import {
 } from "../../lib/salesNav";
 import PedigreeChart from "../../components/PedigreeChart";
 import FemaleFamily from "../../components/FemaleFamily";
-import ProjectedValue from "../../components/ProjectedValue";
 import ModelEstimate from "../../components/ModelEstimate";
 import VoiceNoteButton from "../../components/VoiceNoteButton";
 import MarkupLayer from "../../components/MarkupLayer";
@@ -68,28 +67,6 @@ function colorWord(lot) {
     RO: "Roan",
     BLK: "Black",
   })[key] || blank(lot.color_label) || blank(lot.color);
-}
-
-function projectedPriceLabel(detail) {
-  const band = detail?.expected_market;
-  if (band?.label) return band.label;
-  return "Projection unavailable";
-}
-
-/** Y/W → Price + Value; broodmare catalogs → Value only; 2yo/HORA → hide both. */
-function projectionPanels(detail, lot) {
-  const em = detail?.expected_market;
-  if (em && typeof em.show_projected_price === "boolean") {
-    return {
-      showPrice: Boolean(em.show_projected_price),
-      showValue: Boolean(em.show_projected_value),
-    };
-  }
-  const kind = em?.sold_as || lot?.sold_as_kind || "";
-  const role = em?.value_projector?.role || "";
-  const isYW = kind === "Yearling" || kind === "Weanling";
-  const isBroodmare = role === "broodmare";
-  return { showPrice: isYW, showValue: isYW || isBroodmare };
 }
 
 /** Show sale title once; skip appending year when already in the title. */
@@ -609,11 +586,11 @@ function SalesPage() {
   const priceProxyNote = useMemo(() => {
     if (!lots.length) return "";
     const sources = new Set(lots.map((lot) => lot.filter_price_source).filter(Boolean));
-    if (sources.has("sale_price") && (sources.has("expected_market_mid") || sources.has("unknown"))) {
-      return "Price uses sale price when sold; otherwise Projected Price mid.";
+    if (sources.has("sale_price") && sources.has("unknown")) {
+      return "Price filters on the sale price; unsold lots have none.";
     }
     if (sources.has("sale_price")) return "Price uses catalog sale price.";
-    return "Price uses Projected Price mid — no sale prices yet.";
+    return "No sale prices yet.";
   }, [lots]);
 
   function lotIsStarred(lot) {
@@ -1210,47 +1187,6 @@ function SalesPage() {
 
                 {mode === "past" ? (
                   <ModelEstimate modelPrice={(ready && detail?.lot?.model_price) || current?.model_price} />
-                ) : null}
-
-                {(!ready || projectionPanels(detail, current).showValue || projectionPanels(detail, current).showPrice) ? (
-                  <div className="panel" data-panel="projected-value" data-sec="overview">
-                    <h4>MARKET PROJECTION</h4>
-                    {(!ready || projectionPanels(detail, current).showPrice)
-                      && !(mode === "past" && ((ready && detail?.lot?.model_price) || current?.model_price)) ? (
-                      // a past lot with a final-model estimate shows that instead (MODEL ESTIMATE panel)
-                      <div className="pv-price" data-meta="projected-price">
-                        <span className="pv-label">
-                          Projected Price
-                          {ready && detail?.expected_market?.sales_model?.in_sample ? (
-                            <span className="pv-badge" title="This sale is in the model's training data, so the figure is a backtest, not a forecast.">Backtest</span>
-                          ) : null}
-                        </span>
-                        <b className="money">{ready ? projectedPriceLabel(detail) : "…"}</b>
-                        {ready && detail?.expected_market?.sales_model?.illustrative ? (
-                          <p className="sub">Illustrative interval. This center was not fit on a historical sale.</p>
-                        ) : null}
-                      </div>
-                    ) : null}
-                    {ready && Number.isFinite(Number(detail?.market_prediction?.boom_pct)) && detail?.market_prediction?.boom_pct != null ? (
-                      // Boom %: chance of a graded / Group stakes win.
-                      <div className="pv-price pv-boom">
-                        <span className="pv-label">Boom</span>
-                        <b>
-                          {Number(detail.market_prediction.boom_pct).toFixed(1)}%
-                        </b>
-                      </div>
-                    ) : null}
-                    {(!ready || projectionPanels(detail, current).showValue) ? (
-                      <>
-                      {ready ? <span className="pv-label pv-section">Projected Value</span> : null}
-                      <ProjectedValue
-                        valueProjector={ready ? detail?.expected_market?.value_projector : null}
-                        lot={ready ? (detail?.lot || current) : current}
-                        showSold={mode === "past"}
-                      />
-                      </>
-                    ) : null}
-                  </div>
                 ) : null}
 
                 <div className="panel" data-sec="crosses">

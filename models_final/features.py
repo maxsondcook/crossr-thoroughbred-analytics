@@ -1,6 +1,6 @@
 """Feature tables for the final models. Every feature is known before the moment it predicts.
 
-Builds on model_walkthrough/common.py (loaders, name matching) and reads the local data/ snapshot.
+Builds on model_walkthrough/common.py (shared loaders, name matching, the licensed-only guard) and reads the local data/ snapshot.
 """
 from __future__ import annotations
 
