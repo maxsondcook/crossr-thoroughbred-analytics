@@ -6,7 +6,7 @@
 range that holds 80% of the time.** Trained on two decades of Keeneland, Fasig-Tipton and OBS sale
 results using licensed data only, and tested on five years it never saw.
 
-**[Try the live demo →](https://web-production-cbb1f5.up.railway.app)** (every horse in it is
+**[Try the live demo →](https://crossr.up.railway.app)** (every horse in it is
 invented; the real data stays private) · **[Technical report](docs/TECHNICAL_REPORT.md)**
 
 ![The app: mating suggestions, a hypothetical foal, and a sale lot with the model's pre-sale estimate](docs/images/demo.gif)

@@ -75,14 +75,15 @@ BLOCKED_PATH_BITS = (
 
 
 def _client_ip(request: Request) -> str:
-    """The address Railway's edge proxy recorded for this request.
+    """The client address Railway's edge recorded, for rate limiting.
 
-    Clients can send their own X-Forwarded-For; the proxy appends the real address after it,
-    so only the right-most entry is trusted (Next's /api rewrite passes the header unchanged).
+    Railway's edge overwrites X-Real-IP with the real client address, and Next's /api rewrite
+    passes it through. X-Forwarded-For is ignored: it can hold client-supplied entries and
+    Railway's own edge hops, which change from request to request.
     """
-    hops = [h.strip() for h in (request.headers.get("x-forwarded-for") or "").split(",") if h.strip()]
-    if hops:
-        return hops[-1]
+    real = (request.headers.get("x-real-ip") or "").strip()
+    if real:
+        return real
     return request.client.host if request.client else "unknown"
 
 
