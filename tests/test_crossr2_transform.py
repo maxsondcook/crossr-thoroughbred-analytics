@@ -210,7 +210,9 @@ def app_layer(db):
 def test_app_sales_lots(app_layer):
     rows = {r[0]: r[1:] for r in app_layer.execute(
         "SELECT hip, name, source_file, is_rna, is_out, price_num FROM sales_lots")}
-    assert rows["0001"] == ("Named Foal", "app_sales_data/keeneland_test_2021.csv", "False", "False", "100000.0")
+    # price_num is TEXT; Postgres 12+ prints 100000::float8 as "100000", older versions "100000.0"
+    assert rows["0001"][:4] == ("Named Foal", "app_sales_data/keeneland_test_2021.csv", "False", "False")
+    assert float(rows["0001"][4]) == 100000.0
     assert rows["0002"][0] == "Later Name" and rows["0002"][2] == "True"
     assert rows["0003"][0] == "Other Sire x Other Mare '21" and rows["0003"][3] == "True"
     assert rows["0101"][0] == "Later Name"      # Fasig lot shows the horse's name
