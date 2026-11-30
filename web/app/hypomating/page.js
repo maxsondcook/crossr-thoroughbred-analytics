@@ -17,16 +17,6 @@ import FemaleFamily from "../../components/FemaleFamily";
 import HorseText from "../../components/HorseText";
 import HypofoalDetail from "../../components/HypofoalDetail";
 
-function hasRank(rank) {
-  const text = String(rank ?? "").trim().toUpperCase();
-  return Boolean(text) && text !== "N/A" && text !== "NA" && text !== "9999";
-}
-
-// "RANK #7", or "UNRANKED".
-function rankLabel(rank) {
-  return hasRank(rank) ? `RANK #${rank}` : "UNRANKED";
-}
-
 const STATUS_ORDER = ["MG1W", "G1W", "MGSW", "G2W", "G3W", "MSW", "SW"];
 const GRADE_ORDER = { G1: 0, G2: 1, G3: 2 };
 
@@ -223,8 +213,8 @@ function HypomatingInner() {
   // Lineage groups already shown on a suggestion card open there; only list the rest separately.
   const suggestionNames = new Set((result?.suggestions || []).map((s) => s.name));
   const suggestionKeys = new Set([...suggestionNames].map((n) => String(n).toUpperCase()));
-  // Alternatives: every standing relative in the stallion registry (ranked or not),
-  // minus stallions already suggested above. The API sorts ranked sires first.
+  // Alternatives: every standing relative in the stallion registry,
+  // minus stallions already suggested above.
   const lineageOptions = (lineageData?.options || []).filter(
     (o) => !suggestionKeys.has(String(o.name).toUpperCase()),
   );
@@ -251,7 +241,7 @@ function HypomatingInner() {
                   {idx + 1}. <Link href={horseHref(c.broodmare_sire)}>{horseCaps(c.broodmare_sire)}</Link>
                 </strong>
                 <div className="parents">
-                  BROODMARE SIRE RANK: {c.rank ? `#${c.rank}` : "UNRANKED"} · {c.winners?.length || 0} STAKES WINNER{(c.winners?.length || 0) === 1 ? "" : "S"}
+                  {c.winners?.length || 0} STAKES WINNER{(c.winners?.length || 0) === 1 ? "" : "S"}
                 </div>
                 <div className="logic">
                   {(c.winners || []).map((w) => (
@@ -398,7 +388,6 @@ function HypomatingInner() {
                         <strong>
                           <Link href={horseHref(s.name)}>{horseCaps(s.name)}</Link>
                         </strong>
-                        <div className="parents">{rankLabel(s.rank)}</div>
                       </div>
                       <div className="suggest-actions">
                         <Link
@@ -471,7 +460,6 @@ function HypomatingInner() {
                               <div key={o.name} className="suggest-card">
                                 <div>
                                   <Link href={horseHref(o.name)}>{horseCaps(o.name)}</Link>
-                                  <div className="parents">{rankLabel(o.rank)}</div>
                                 </div>
                                 <div className="suggest-actions">
                                   <Link className="ghost" href={horseHref(o.name)}>SEE PROFILE</Link>
@@ -518,7 +506,6 @@ function HypomatingInner() {
                             <div key={o.name} className="suggest-card">
                               <div>
                                 <Link href={horseHref(o.name)}>{horseCaps(o.name)}</Link>
-                                <div className="parents">{rankLabel(o.rank)}</div>
                               </div>
                               <div className="suggest-actions">
                                 <Link className="ghost" href={horseHref(o.name)}>SEE PROFILE</Link>

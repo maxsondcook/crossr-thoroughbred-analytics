@@ -186,6 +186,7 @@ def test_past_lot_pages(api, past_catalog):
         assert d.get("comparables"), f"past hip {lot['hip']}: no comparables"
         assert d.get("sire_stats"), f"past hip {lot['hip']}: no sire stats"
         assert d.get("pedigree"), f"past hip {lot['hip']}: no pedigree"
+        assert "expected_market" not in d, f"past hip {lot['hip']}: stud-fee projection still served"
 
 
 def test_sales_years_and_horse_search(api):

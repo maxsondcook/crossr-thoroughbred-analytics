@@ -1049,12 +1049,6 @@ function HorsePage() {
                   <span>Status</span>
                   <b>{offDuty ? offDuty.toUpperCase() : "STANDING"}</b>
                 </div>
-                {s.rank && String(s.rank).toUpperCase() !== "N/A" ? (
-                  <div className="kpi">
-                    <span>Sire Rank</span>
-                    <b className="muted">#{s.rank}</b>
-                  </div>
-                ) : null}
               </div>
             </div>
           ) : (

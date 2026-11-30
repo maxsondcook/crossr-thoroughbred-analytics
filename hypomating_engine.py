@@ -4,13 +4,10 @@ import re
 import pedigree_utils
 import hypofoals_manager
 import placeholder_store
+from crossr_core import timing
 from graded_stakes import graded_level, is_black_type, load_stakes_data
 
-# Broodmare sire ranks from data/stallion_rankings.csv (Broodmare list).
-BROODMARE_DATABASE = placeholder_store.load_broodmare_database()
 clean_horse_name = placeholder_store.broodmare_clean_horse_name
-
-RAW_RANKING_ORDER = []  # leading-sire list removed: not from a licensed source
 
 SIRE_PARENTS = {
     "storm bird": "northern dancer",
@@ -201,6 +198,7 @@ SEX_MAP = {
 # lookup uses. Matching the raw keys directly missed every name with an apostrophe or capitals.
 # Built on first use: pedigree_utils imports this module before defining clean_horse_name.
 _SIRE_MAPS = None
+_SIRE_CHILDREN = None
 
 
 def _sire_maps():
@@ -213,6 +211,17 @@ def _sire_maps():
             {clean(name): name for pair in SIRE_PARENTS.items() for name in pair},
         )
     return _SIRE_MAPS
+
+
+def _sire_children():
+    """cleaned sire -> his cleaned sons in SIRE_PARENTS (built once)."""
+    global _SIRE_CHILDREN
+    if _SIRE_CHILDREN is None:
+        children = {}
+        for son, parent in _sire_maps()[0].items():
+            children.setdefault(parent, []).append(son)
+        _SIRE_CHILDREN = children
+    return _SIRE_CHILDREN
 
 
 def get_sire_line_ancestry(horse_name, node=None):
@@ -252,6 +261,7 @@ def find_lineage_relatives(stallion_clean):
     and all generations of deep sons/descendants (names as written in SIRE_PARENTS).
     """
     parents, raw_names = _sire_maps()
+    children = _sire_children()
     target = pedigree_utils.clean_horse_name(stallion_clean)
     relatives = set()
 
@@ -261,21 +271,17 @@ def find_lineage_relatives(stallion_clean):
         relatives.add(immediate_sire)
 
         # 2. Find Paternal Half-Brothers (Sires sharing the same father)
-        for son, parent in parents.items():
-            if parent == immediate_sire and son != target:
-                relatives.add(son)
+        relatives.update(son for son in children.get(immediate_sire, ()) if son != target)
 
-    # 3. Find Sons and Deep Descendants (Recursive helper)
-    def get_all_sons(parent_name, seen):
-        sons = []
-        for son, parent in parents.items():
-            if parent == parent_name and son not in seen:
+    # 3. Find Sons and Deep Descendants (walk down the male line)
+    seen = {target}
+    stack = [target]
+    while stack:
+        for son in children.get(stack.pop(), ()):
+            if son not in seen:
                 seen.add(son)
-                sons.append(son)
-                sons.extend(get_all_sons(son, seen))
-        return sons
-
-    relatives.update(get_all_sons(target, {target}))
+                relatives.add(son)
+                stack.append(son)
     relatives.discard(target)
     return [raw_names.get(name, name.lower()) for name in relatives]
 
@@ -466,22 +472,32 @@ def ancestor_set(ped, max_generation=3):
     return gathered
 
 
+# (pedigree DB, its size, {cleaned stallion name: 3-generation ancestor set}). Holding the DB
+# itself (not its id) so a new DB at a recycled address can't reuse stale sets.
+_STALLION_ANCESTORS = (None, 0, {})
+
+
+def stallion_ancestors(pedigree_db, clean_st, st_name, max_generation=3):
+    """ancestor_set of a stud card's own tree, cached by cleaned name for this pedigree DB."""
+    global _STALLION_ANCESTORS
+    cached_db, size, cache = _STALLION_ANCESTORS
+    if cached_db is not pedigree_db or size != len(pedigree_db):
+        cache = {}
+        _STALLION_ANCESTORS = (pedigree_db, len(pedigree_db), cache)
+    key = (clean_st, max_generation)
+    hit = cache.get(key)
+    if hit is None:
+        hit = ancestor_set(pedigree_db.get(clean_st, {"Horse": st_name}), max_generation)
+        cache[key] = hit
+    return hit
+
+
 def check_inbreeding_failsafe(stallion_ped, mare_ped, max_generation=3):
     mare_anc = set()
     _collect_ancestors(mare_ped, 1, mare_anc, max_generation)
     return not ancestor_set(stallion_ped, max_generation).isdisjoint(mare_anc)
 
-_RANK_BY_NAME = None
 _PROFILE_INDEX = (None, 0, {})
-
-
-def _rank_by_name():
-    global _RANK_BY_NAME
-    if _RANK_BY_NAME is None:
-        _RANK_BY_NAME = {}
-        for idx, r_name in enumerate(RAW_RANKING_ORDER, 1):
-            _RANK_BY_NAME.setdefault(pedigree_utils.clean_horse_name(r_name), str(idx))
-    return _RANK_BY_NAME
 
 
 def _profiles_by_name(all_profiles):
@@ -502,7 +518,6 @@ def _profiles_by_name(all_profiles):
 
 def get_profile_meta(name, all_profiles):
     clean_name = pedigree_utils.clean_horse_name(name)
-    rank_val = _rank_by_name().get(clean_name, "N/A")
     profile = _profiles_by_name(all_profiles).get(clean_name, {})
 
     has_progeny = profile.get("HasProgeny", profile.get("Has Progeny", True))
@@ -525,11 +540,11 @@ def get_profile_meta(name, all_profiles):
     is_active = (len(profile) > 0) and not is_pensioned and not is_dead_or_retired and is_standing \
         and stands_in_north_america(profile)
 
-    return {"rank": rank_val, "has_progeny": has_progeny, "is_active": is_active}
+    return {"has_progeny": has_progeny, "is_active": is_active}
 
 
 def sort_ancestor_list(ancestor_names, all_profiles):
-    """Active stallions among these names, best-ranked first."""
+    """Active stallions among these names, by name."""
     meta_list = []
     for name in ancestor_names:
         meta = get_profile_meta(name, all_profiles)
@@ -538,11 +553,7 @@ def sort_ancestor_list(ancestor_names, all_profiles):
 
     def sorting_key(item):
         name, m = item
-        try:
-            r_val = float(m["rank"])
-        except (ValueError, TypeError):
-            r_val = float('inf')
-        return (r_val, name)
+        return name
 
     meta_list.sort(key=sorting_key)
     return [item[0] for item in meta_list]
@@ -604,125 +615,148 @@ def suggest_matings(pedigree_db, all_profiles, mare_name, surface_pref="neither"
     else:
         filtered_records = raw_records
 
-    horse_summaries = build_horse_summaries(filtered_records)
+    with timing.span("sm_summaries"):
+        horse_summaries = build_horse_summaries(filtered_records)
+        parents = winner_parents(pedigree_db, horse_summaries)
     proven_cross_sires = {}
     direct_progeny_clean_names = set()
-    mare_sire_ancestry = get_sire_line_ancestry(mating_damsire, node=mare_pedigree.get("Sire"))
+    mare_sire_ancestry = set(get_sire_line_ancestry(mating_damsire, node=mare_pedigree.get("Sire")))
+    clean = pedigree_utils.clean_horse_name
 
-    parents = winner_parents(pedigree_db, horse_summaries)
-    for h_name, h in horse_summaries.items():
-        clean_h = pedigree_utils.clean_horse_name(h_name)
-        if clean_h in parents:
-            sire_name, dam_name, _ = parents[clean_h]
-            if _is_this_mare(dam_name, clean_mare, mare_year):
-                direct_progeny_clean_names.add(clean_h)
-                sire_name = sire_name or "Unknown Stallion"
-                clean_sire = pedigree_utils.clean_horse_name(sire_name)
-                clean_display_sire = re.sub(r'\s*\(\d{4}\)', '', sire_name).strip()
-                proven_cross_sires[clean_sire] = {
-                    "foal_name": h_name,
-                    "status": h["status"],
-                    "sex": h["sex"],
-                    "sire": clean_display_sire,
-                    "dam": clean_display_mare,
-                    "damsire": clean_display_damsire,
-                    "wins": h["wins"],
-                    "races_sentence": " ".join(h["races"]),
-                    "bio_sentence": (
-                        f"{h_name} was foaled in {h['foaling_year']} and is a "
-                        f"{SEX_MAP.get(h['sex'], h['sex'])} by {clean_display_sire} "
-                        f"out of the {clean_display_damsire} mare {clean_display_mare}."
-                    ),
-                    "actual_sire_name": clean_display_sire,
-                }
+    with timing.span("sm_own_foals"):
+        for h_name, h in horse_summaries.items():
+            clean_h = clean(h_name)
+            if clean_h in parents:
+                sire_name, dam_name, _ = parents[clean_h]
+                if _is_this_mare(dam_name, clean_mare, mare_year):
+                    direct_progeny_clean_names.add(clean_h)
+                    sire_name = sire_name or "Unknown Stallion"
+                    clean_sire = clean(sire_name)
+                    clean_display_sire = re.sub(r'\s*\(\d{4}\)', '', sire_name).strip()
+                    proven_cross_sires[clean_sire] = {
+                        "foal_name": h_name,
+                        "status": h["status"],
+                        "sex": h["sex"],
+                        "sire": clean_display_sire,
+                        "dam": clean_display_mare,
+                        "damsire": clean_display_damsire,
+                        "wins": h["wins"],
+                        "races_sentence": " ".join(h["races"]),
+                        "bio_sentence": (
+                            f"{h_name} was foaled in {h['foaling_year']} and is a "
+                            f"{SEX_MAP.get(h['sex'], h['sex'])} by {clean_display_sire} "
+                            f"out of the {clean_display_damsire} mare {clean_display_mare}."
+                        ),
+                        "actual_sire_name": clean_display_sire,
+                    }
+
+    # The mare's 3-generation ancestors, once; each stallion's set is cached by name.
+    mare_anc = set()
+    _collect_ancestors(mare_pedigree, 1, mare_anc, 3)
+    meta_of = {}
+
+    def meta_for(name):
+        m = meta_of.get(name)
+        if m is None:
+            m = meta_of[name] = get_profile_meta(name, all_profiles)
+        return m
+
+    inbred = {}
+
+    def is_inbred(clean_st, st_name):
+        hit = inbred.get(clean_st)
+        if hit is None:
+            hit = inbred[clean_st] = not stallion_ancestors(pedigree_db, clean_st, st_name).isdisjoint(mare_anc)
+        return hit
 
     candidates = {}
-    for st_name, p_data in all_profiles.items():
-        if str(p_data.get("Status", "")).strip().lower() == "pensioned":
-            continue
-        meta_check = get_profile_meta(st_name, all_profiles)
-        if not meta_check["is_active"]:
-            continue
-        clean_st = pedigree_utils.clean_horse_name(st_name)
-        st_pedigree = pedigree_db.get(clean_st, {"Horse": st_name})
-        if check_inbreeding_failsafe(st_pedigree, mare_pedigree, max_generation=3):
-            continue
-        candidates[clean_st] = {
-            "name": st_name,
-            "score": 0.0,
-            "reasons_by_tier": {t: [] for t in ["MG1W", "G1W", "MGSW", "G2W", "G3W", "MSW", "SW"]},
-            "direct_hit": False,
-            "cross_meta": [],
-            "crosses": [],
-        }
+    with timing.span("sm_candidates"):
+        for st_name, p_data in all_profiles.items():
+            if str(p_data.get("Status", "")).strip().lower() == "pensioned":
+                continue
+            if not meta_for(st_name)["is_active"]:
+                continue
+            clean_st = clean(st_name)
+            if is_inbred(clean_st, st_name):
+                continue
+            candidates[clean_st] = {
+                "name": st_name,
+                "score": 0.0,
+                "reasons_by_tier": {t: [] for t in ["MG1W", "G1W", "MGSW", "G2W", "G3W", "MSW", "SW"]},
+                "direct_hit": False,
+                "cross_meta": [],
+                "crosses": [],
+                "_msgs": set(),
+            }
 
     status_weights = {"MG1W": 500, "G1W": 400, "MGSW": 300, "G2W": 250, "G3W": 200, "MSW": 150, "SW": 100}
-    for h_name, h in horse_summaries.items():
-        clean_h = pedigree_utils.clean_horse_name(h_name)
-        if clean_h in direct_progeny_clean_names:
-            continue
-        h_sire, h_dam, h_damsire = parents.get(clean_h, ("", "", ""))
-        if h_damsire and pedigree_utils.clean_horse_name(h_damsire) in mare_sire_ancestry:
-            clean_hsire = pedigree_utils.clean_horse_name(h_sire)
-            base_points = status_weights.get(h["status"], 100)
+    with timing.span("sm_crosses"):
+        for h_name, h in horse_summaries.items():
+            clean_h = clean(h_name)
+            if clean_h in direct_progeny_clean_names:
+                continue
+            h_sire, h_dam, h_damsire = parents.get(clean_h, ("", "", ""))
+            if not (h_damsire and clean(h_damsire) in mare_sire_ancestry):
+                continue
+            cand_dict = candidates.get(clean(h_sire))
+            if cand_dict is None:
+                continue
+            cand_dict["score"] += status_weights.get(h["status"], 100)
+            cand_dict["direct_hit"] = True
             clean_display_hsire = re.sub(r'\s*\(\d{4}\)', '', h_sire).strip()
             clean_display_h_ds = re.sub(r'\s*\(\d{4}\)', '', h_damsire).strip()
-            races_sentence = " ".join(h["races"])
-            for clean_st, cand_dict in candidates.items():
-                if clean_st == clean_hsire:
-                    cand_dict["score"] += base_points
-                    cand_dict["direct_hit"] = True
-                    msg = (
-                        f"Cross Success ({h['status']}): {clean_display_hsire} over a "
-                        f"{clean_display_h_ds} mare produced {h_name}. {races_sentence}"
-                    )
-                    if msg not in cand_dict["reasons_by_tier"][h["status"]]:
-                        cand_dict["reasons_by_tier"][h["status"]].append(msg)
-                        cand_dict["crosses"].append({
-                            "name": h_name,
-                            "status": h["status"],
-                            "sex": h["sex"],
-                            "sire": clean_display_hsire,
-                            "dam": re.sub(r'\s*\(\d{4}\)', '', h_dam).strip(),
-                            "damsire": clean_display_h_ds,
-                            "wins": h["wins"],
-                        })
+            msg = (
+                f"Cross Success ({h['status']}): {clean_display_hsire} over a "
+                f"{clean_display_h_ds} mare produced {h_name}. {' '.join(h['races'])}"
+            )
+            if msg not in cand_dict["_msgs"]:
+                cand_dict["_msgs"].add(msg)
+                cand_dict["reasons_by_tier"][h["status"]].append(msg)
+                cand_dict["crosses"].append({
+                    "name": h_name,
+                    "status": h["status"],
+                    "sex": h["sex"],
+                    "sire": clean_display_hsire,
+                    "dam": re.sub(r'\s*\(\d{4}\)', '', h_dam).strip(),
+                    "damsire": clean_display_h_ds,
+                    "wins": h["wins"],
+                })
 
-    for clean_st, cand_dict in candidates.items():
-        for clean_cross_sire, meta in proven_cross_sires.items():
-            if clean_st == clean_cross_sire:
-                cand_dict["score"] += 10000
-                cand_dict["direct_hit"] = True
-                if meta not in cand_dict["cross_meta"]:
-                    cand_dict["cross_meta"].append(meta)
+    for clean_st, meta in proven_cross_sires.items():
+        cand_dict = candidates.get(clean_st)
+        if cand_dict is not None:
+            cand_dict["score"] += 10000
+            cand_dict["direct_hit"] = True
+            if meta not in cand_dict["cross_meta"]:
+                cand_dict["cross_meta"].append(meta)
 
     active_pool = [c for c in candidates.values() if c["score"] > 0 and c["direct_hit"]]
     sorted_pool = sorted(active_pool, key=lambda x: -x["score"])
+    active_names = {clean(c["name"]) for c in active_pool}
 
     # Sires of graded winners whose damsire is in the mare's sire line. Computed
     # once instead of re-reading every winner's pedigree for each stallion.
     cross_hit_sires = set()
     for h_sire, _, h_damsire in parents.values():
-        if h_damsire and pedigree_utils.clean_horse_name(h_damsire) in mare_sire_ancestry:
-            cross_hit_sires.add(pedigree_utils.clean_horse_name(h_sire))
+        if h_damsire and clean(h_damsire) in mare_sire_ancestry:
+            cross_hit_sires.add(clean(h_sire))
 
     unfiltered_structural_hits = []
-    for st_name, p_data in all_profiles.items():
-        clean_st = pedigree_utils.clean_horse_name(st_name)
-        st_pedigree = pedigree_db.get(clean_st, {"Horse": st_name})
-        if check_inbreeding_failsafe(st_pedigree, mare_pedigree, max_generation=3):
-            continue
-        has_cross_hit = clean_st in cross_hit_sires
-        if has_cross_hit and clean_st not in [pedigree_utils.clean_horse_name(c["name"]) for c in active_pool]:
+    with timing.span("sm_structural"):
+        for st_name in all_profiles:
+            clean_st = clean(st_name)
+            if clean_st not in cross_hit_sires or clean_st in active_names:
+                continue
+            if is_inbred(clean_st, st_name):
+                continue
             unfiltered_structural_hits.append(st_name)
 
     suggestions = []
     for cand in sorted_pool:
-        meta = get_profile_meta(cand["name"], all_profiles)
+        meta = meta_for(cand["name"])
         suggestions.append({
             "name": cand["name"],
             "score": cand["score"],
-            "rank": meta["rank"],
             "has_lineage": has_lineage_options(cand["name"], all_profiles),
             "cross_meta": cand["cross_meta"],
             "crosses": cand.get("crosses", []),
@@ -738,12 +772,9 @@ def suggest_matings(pedigree_db, all_profiles, mare_name, surface_pref="neither"
         if has_lineage_options(cand["name"], all_profiles):
             lineage_groups.append({"anchor": cand["name"], "variant": False})
             seen.add(key)
-    # Cross hits left out of the suggestions, best-ranked first, so their standing
-    # sons and relatives are easy to find.
-    def _hit_rank(name):
-        rank = get_profile_meta(name, all_profiles)["rank"]
-        return (int(rank) if str(rank).isdigit() else 10 ** 6, name)
-    for unfil_name in sorted(unfiltered_structural_hits, key=_hit_rank):
+    # Cross hits left out of the suggestions, by name, so their standing sons and relatives
+    # are easy to find.
+    for unfil_name in sorted(unfiltered_structural_hits):
         key = pedigree_utils.clean_horse_name(unfil_name)
         if key in seen:
             continue
@@ -759,8 +790,13 @@ def suggest_matings(pedigree_db, all_profiles, mare_name, surface_pref="neither"
         "surface": surface,
         "suggestions": suggestions,
         "lineage_groups": lineage_groups,
-        "broodmare": broodmare_context(pedigree_db, mare_name),
+        "broodmare": _timed_broodmare_context(pedigree_db, mare_name),
     }
+
+
+def _timed_broodmare_context(pedigree_db, mare_name):
+    with timing.span("sm_broodmare"):
+        return broodmare_context(pedigree_db, mare_name)
 
 
 def lineage_options_payload(stallion_name, all_profiles):
@@ -771,10 +807,7 @@ def lineage_options_payload(stallion_name, all_profiles):
     for relative in sorted_relatives:
         meta = get_profile_meta(relative, all_profiles)
         if meta["is_active"]:
-            options.append({
-                "name": relative,
-                "rank": meta["rank"],
-            })
+            options.append({"name": relative})
     return {"stallion": stallion_name, "options": options}
 
 
@@ -835,11 +868,8 @@ def top_crosses_payload(pedigree_db, stallion_name, limit=20):
         })
     ranked = []
     for ds_name, data in sorted(crosses.items(), key=lambda x: -x[1]["score"]):
-        lookup_key = pedigree_utils.clean_horse_name(ds_name)
-        bms = BROODMARE_DATABASE.get(lookup_key) or {}
         ranked.append({
             "broodmare_sire": ds_name,
-            "rank": bms.get("Rank"),
             "score": data["score"],
             "winners": sorted(data["winners"], key=lambda w: tier_order.index(w["status"]) if w["status"] in tier_order else 99),
         })

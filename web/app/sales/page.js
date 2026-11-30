@@ -586,11 +586,12 @@ function SalesPage() {
   const priceProxyNote = useMemo(() => {
     if (!lots.length) return "";
     const sources = new Set(lots.map((lot) => lot.filter_price_source).filter(Boolean));
-    if (sources.has("sale_price") && sources.has("unknown")) {
-      return "Price filters on the sale price; unsold lots have none.";
+    if (sources.has("sale_price") && sources.has("model_estimate")) {
+      return "Price uses sale price when sold; otherwise the model estimate.";
     }
     if (sources.has("sale_price")) return "Price uses catalog sale price.";
-    return "No sale prices yet.";
+    if (sources.has("model_estimate")) return "Price uses the model estimate — no sale prices yet.";
+    return "No prices yet for this catalog.";
   }, [lots]);
 
   function lotIsStarred(lot) {
@@ -1090,10 +1091,6 @@ function SalesPage() {
               {ready ? <FemaleFamily family={detail.female_family} hrefFor={hrefFor} /> : <p className="empty">Loading female family…</p>}
             </div>
             <div className="panel" data-sec="notes">
-              <h4>PHYSICAL</h4>
-              <div className="blank-value" aria-label="Physical" />
-            </div>
-            <div className="panel" data-sec="notes">
               <h4>NOTES</h4>
               <textarea
                 className="note-box"
@@ -1185,9 +1182,7 @@ function SalesPage() {
                   {jumpError ? <p className="error">{jumpError}</p> : null}
                 </div>
 
-                {mode === "past" ? (
-                  <ModelEstimate modelPrice={(ready && detail?.lot?.model_price) || current?.model_price} />
-                ) : null}
+                <ModelEstimate modelPrice={(ready && detail?.lot?.model_price) || current?.model_price} />
 
                 <div className="panel" data-sec="crosses">
                   <h4>SUCCESSFUL SIMILAR CROSSES</h4>

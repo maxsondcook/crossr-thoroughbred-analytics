@@ -476,7 +476,7 @@ def search(request: Request, q: str = Query("", min_length=1), limit: int = Quer
 @app.get("/api/stallions")
 def stallions(
     q: str = "",
-    sort: str = "rank",
+    sort: str = "mares",
     farm: str = "",
     stud_year_min: Optional[int] = None,
     stud_year_max: Optional[int] = None,
@@ -785,14 +785,28 @@ def _sale_year_from(lot=None, catalog=None, catalog_title=""):
 
 
 def _attach_filter_prices(lots, book, catalog_title="", sale_year=None):
-    """Price used by the catalog's price filter: the hammer price when the lot sold, else none."""
+    """Price used by the catalog's price filter: the hammer price when the lot sold, else the
+    final model's pre-sale estimate (licensed data only), else none."""
     for lot in lots:
         try:
             sale = float(lot.get("price_num") or 0)
         except (TypeError, ValueError):
             sale = 0.0
-        lot["filter_price"] = sale if sale > 0 else None
-        lot["filter_price_source"] = "sale_price" if sale > 0 else "unknown"
+        if sale > 0:
+            lot["filter_price"] = sale
+            lot["filter_price_source"] = "sale_price"
+            continue
+        mp = lot.get("model_price") or {}
+        if mp.get("price"):
+            lot["filter_price"] = float(mp["price"])
+            lot["filter_price_source"] = "model_estimate"
+            if mp.get("low_80") is not None:
+                lot["filter_price_low"] = float(mp["low_80"])
+            if mp.get("high_80") is not None:
+                lot["filter_price_high"] = float(mp["high_80"])
+        else:
+            lot["filter_price"] = None
+            lot["filter_price_source"] = "unknown"
     return lots
 
 

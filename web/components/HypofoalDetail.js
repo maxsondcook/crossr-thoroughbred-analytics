@@ -205,7 +205,6 @@ export default function HypofoalDetail({ report, onBack = null, loading = false,
                   <tr>
                     <th>STALLION</th>
                     <th>SIMILARITY</th>
-                    <th>RANK</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -215,7 +214,6 @@ export default function HypofoalDetail({ report, onBack = null, loading = false,
                         <Link href={horseHref(row.name)}>{horseCaps(row.name)}</Link>
                       </td>
                       <td>{row.similarity != null ? `${row.similarity}%` : "—"}</td>
-                      <td>{row.rank && String(row.rank).toUpperCase() !== "N/A" ? `#${row.rank}` : "—"}</td>
                     </tr>
                   ))}
                 </tbody>

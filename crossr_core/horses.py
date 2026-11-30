@@ -64,20 +64,6 @@ def _format_ratio(ratio_str):
         return str(ratio_str)
 
 
-def _rank_map():
-    global _RANK_BY_CLEAN
-    if _RANK_BY_CLEAN is None:
-        _RANK_BY_CLEAN = {
-            pedigree_utils.clean_horse_name(name): idx
-            for idx, name in enumerate(hypomating_engine.RAW_RANKING_ORDER, 1)
-        }
-    return _RANK_BY_CLEAN
-
-
-def _stud_rank(name):
-    return _rank_map().get(pedigree_utils.clean_horse_name(name))
-
-
 def _parent_lookup():
     """name key -> [(foal year, sire, dam)] from race_horses rows that name a sire. Never scans the pedigree DB."""
     global _PARENT_BY_KEY
@@ -202,7 +188,6 @@ def build_stallion_roster(profiles=None):
     profiles = profiles if profiles is not None else pedigree_utils.load_master_profiles()
     by_profile = _profile_by_key(profiles)
     parents = _parent_lookup()
-    ranks = _rank_map()
     roster = []
     mares_bred = _load_recent_mares_bred()
     bred_keys = {row["key"] for row in mares_bred}
@@ -231,9 +216,7 @@ def build_stallion_roster(profiles=None):
             farm_title = row["state"]
         sire, dam = parents_for(parents.get(key), _roster_foal_year(display or row["name"], data, stud_year))
         crop_l = crop_label(stud_year)
-        rank = ranks.get(key)
         stallion_meta = {
-            "rank": rank,
             "crop": crop_l,
             "major_wins": (data or {}).get("Major Wins", ""),
         }
@@ -245,7 +228,6 @@ def build_stallion_roster(profiles=None):
             "farm": farm_title,
             "year_foaled": _roster_foal_year(display or row["name"], data, stud_year),
             "entered_stud": stud_year,
-            "rank": rank if rank is not None else 9999,
             "crop": crop_l,
             "badge": stallion_badge(stallion_meta),
             "surface": (data or {}).get("Surface", "Both"),
@@ -280,17 +262,12 @@ def crop_label(entered_stud, current_year=None):
 
 
 def stallion_badge(stallion):
-    rank = stallion.get("rank")
     crop = stallion.get("crop") or ""
     wins = str(stallion.get("major_wins") or "").lower()
-    if rank and rank <= 3:
-        return "Leading Sire"
     if "first-crop" in crop.lower() or "yearling" in crop.lower() or "weanling" in crop.lower():
         return "Top Young Sire"
     if "derby" in wins or "triple crown" in wins or "classic" in wins:
         return "Classic Sire"
-    if rank and rank <= 15:
-        return f"Sire Rank #{rank}"
     return crop
 
 
@@ -1231,7 +1208,6 @@ def similar_active_stallions(reference_tree, profiles=None, exclude_names=None, 
             "name": name,
             "similarity": percent,
             "similarity_label": (sim or {}).get("label"),
-            "rank": meta.get("rank") or "N/A",
         })
 
     def _rank(r):
@@ -1279,7 +1255,6 @@ def breeding_panel(search_name, profiles=None, limit=10):
             rows.append({
                 "name": s.get("name"),
                 "location": str((profiles.get(s.get("name")) or {}).get("Farm") or "").strip() or None,
-                "rank": s.get("rank") if str(s.get("rank") or "").upper() not in ("", "N/A") else None,
                 "evidence": len(crosses) + len(s.get("cross_meta") or []),
                 "best_class": next((c.get("status") for c in crosses if c.get("status")), None),
             })
@@ -1289,8 +1264,6 @@ def breeding_panel(search_name, profiles=None, limit=10):
         rows = similar_active_stallions(tree, profiles=profiles, exclude_names={search_name}, limit=limit)
         for row in rows:
             row["location"] = str((profiles.get(row["name"]) or {}).get("Farm") or "").strip() or None
-            if str(row.get("rank") or "").upper() == "N/A":
-                row["rank"] = None
         return {"kind": "similar_stallions", "rows": rows}
 
     reason = {"gelding": "Geldings have no breeding recommendations.",
@@ -1418,8 +1391,7 @@ def _sire_class(sire_name, profile):
         wins = _clean_attr(profile.get("Major Wins"))
         if wins:
             return wins.split(",")[0].strip()[:48]
-    rank = _stud_rank(sire_name) if sire_name else None
-    return f"#{rank}" if rank else None
+    return None
 
 
 def _is_catalog_placeholder(name):
@@ -1485,7 +1457,7 @@ def sale_workspace(
     catalog_default_kind=None,
     hip_pct=None,
 ):
-    """Pedigree, female family, similar crosses for one sale horse. Physical stays blank."""
+    """Pedigree, female family, similar crosses for one sale horse."""
     profiles = profiles or {}
     year_s = _year_only(year)
     tree = catalog_pedigree(name=name, year=year, sire=sire, dam=dam, damsire=damsire)
@@ -1506,8 +1478,6 @@ def sale_workspace(
         "similar_crosses": crosses,
         "sire_class": _sire_class(sire, sire_profile),
         "dam_class": family[0].get("status") if family else None,
-        # Sales Physical panel is intentionally a blank placeholder.
-        "physical": None,
     }
 
 
@@ -1582,7 +1552,7 @@ def list_farms(profiles=None):
 def list_stallions(
     profiles=None,
     q="",
-    sort="rank",
+    sort="mares",
     farm="",
     stud_year_min=None,
     stud_year_max=None,
@@ -1607,18 +1577,13 @@ def list_stallions(
             continue
         kept.append(row)
     reverse = False
-    keyfn = lambda r: (r["rank"], r["name"])
+    keyfn = lambda r: (-(r.get("mares_bred_2026") or 0), r["name"])
     if sort == "name":
         keyfn = lambda r: r["name"].lower()
     elif sort == "stud_year":
         keyfn = lambda r: r["entered_stud"] or 0
         reverse = True
-    elif sort == "mares":
-        keyfn = lambda r: r.get("mares_bred_2026") or 0
-        reverse = True
     kept.sort(key=keyfn, reverse=reverse)
-    if sort == "rank":
-        kept.sort(key=lambda r: (r["rank"], -(r.get("mares_bred_2026") or 0), r["name"]))
     return kept
 
 
@@ -2576,11 +2541,9 @@ def get_horse_profile(search_name, profiles=None):
             "conformation": data.get("Conformation & Physical Profile", "Information unavailable."),
             "major_wins": data.get("Major Wins", "N/A"),
             "career_highlight": data.get("Career Highlight", "N/A"),
-            "rank": _stud_rank(matched_key or search_name),
-            "broodmare_rank": None,
             "progeny_racing": data.get("Progeny Racing Statistics"),
             "progeny_earnings": data.get("Progeny Earnings Statistics"),
-            "progeny_stats": progeny_stats_from_rankings(matched_key or search_name),
+            "progeny_stats": None,
             "legacy_progeny": data.get("Legacy Progeny Stats"),
             "mares_bred_2025": mares_bred_val,
             "live_foal_2025": lf_2025_val,
@@ -2620,16 +2583,9 @@ def get_horse_profile(search_name, profiles=None):
             if stallion:
                 stallion["entered_stud"] = entered_stud
                 stallion["crop"] = crop_label(entered_stud)
-    bms_rows = broodmare_sire_history(matched_key or search_name) if stallion_sections else []
-    try:
-        ranking_rows = (
-            stallion_ranking_history(matched_key or search_name, entered_stud=entered_stud)
-            if stallion_sections else {"lists": [], "rows": {}}
-        )
-    except Exception:
-        ranking_rows = {"lists": [], "rows": {}}
-    if stallion:
-        stallion["broodmare_rank"] = next((row["rank"] for row in bms_rows if row.get("rank")), None)
+    # Leading-sire and broodmare-sire rankings have no licensed source: never shown.
+    bms_rows = []
+    ranking_rows = {"lists": [], "rows": {}}
     result = {
         "key": clean_search,
         "name": parsed["name"],

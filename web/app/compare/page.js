@@ -91,7 +91,7 @@ function CompareInner() {
         <h2>{d.name}</h2>
         {d.stallion ? (
           <>
-            <p>{s.farm} · Rank {s.rank || "NA"}</p>
+            <p>{s.farm}</p>
             <p>Foaled {s.year_foaled || d.year} · Stud {s.entered_stud}</p>
           </>
         ) : d.year ? (

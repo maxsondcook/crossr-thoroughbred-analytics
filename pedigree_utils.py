@@ -1,3 +1,4 @@
+import functools
 """Pedigree helpers shared by the API, the hypomating engine and the models: name cleaning,
 pedigree lookup, the in-memory pedigree map and the inbreeding report."""
 import re
@@ -12,9 +13,15 @@ def clean_horse_name(name: str) -> str:
     """
     Normalizes horse names accurately for absolute dictionary matches.
     Transforms things like 'A.P. Indy (1989)' -> 'A P INDY' and strips out punctuation/spaces.
+    Memoized: the mating engine cleans the same few hundred thousand labels on every request.
     """
     if not name or not isinstance(name, str):
         return ""
+    return _clean_horse_name(name)
+
+
+@functools.lru_cache(maxsize=500_000)
+def _clean_horse_name(name: str) -> str:
     # Strip any trailing parenthetical years or country suffixes
     cleaned = re.sub(r'\(.*?\)', '', name)
     # Some pedigree labels carry the coat colour: 'DARK ANGEL GR/R (2005)', 'X DK B/BR'.

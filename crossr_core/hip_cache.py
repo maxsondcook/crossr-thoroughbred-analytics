@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 # Bump when the hip payload's shape or the code computing it changes.
-CACHE_VERSION = "4"  # 4: pedigree gaps filled from ancestors' own records
+CACHE_VERSION = "5"  # 5: stud-fee market projection removed (4: pedigree gaps filled)
 
 TABLE = "upcoming_hip_cache"
 # Optional, written by a data loader: per-hip data status and the "catalog complete" signal.
@@ -38,8 +38,6 @@ INPUT_TABLES = (
     "graded_stakes",
     "stallion_rankings",
     "pedigrees",
-    "model:sales_model",
-    "model:fee_bands",
 )
 
 _SCHEMA = f"""
