@@ -257,6 +257,10 @@ def get_lot(lot_id):
         conn.close()
 
 
+def _compact_estimate(mp):
+    return {k: v for k, v in mp.items() if k not in ("model", "note")} if mp else None
+
+
 def catalog_nav(catalog_id):
     """Compact hip list for walking a past catalog. No price aggregates."""
     conn = connect()
@@ -295,6 +299,9 @@ def catalog_nav(catalog_id):
                 "price_raw": lot.get("price_raw"),
                 "price_num": lot.get("price_num") or 0,
                 "is_rna": lot.get("is_rna"),
+                # the pre-sale estimate, so the price filter can use it for unsold lots; the
+                # repeated model name and note come with the lot detail instead
+                "model_price": _compact_estimate(lot.get("model_price")),
             })
         return {"catalog": dict(cat), "lots": lots, "total": len(lots)}
     finally:
