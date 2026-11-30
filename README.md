@@ -128,7 +128,7 @@ The models need the private data; the
 ## Limits and next steps
 
 - **A single horse is hard to price.** Within one sale session R² is only 0.10–0.33; what
-  separates neighbouring horses isn't in the catalog.
+  separates neighbouring horses (conformation, vet reports) isn't in the data.
 - **2-year-olds without breeze times are weak** (R² 0.37).
 - **No licensed stud-fee source**, so earlier foals' prices stand in for a sire's market level.
 - **Breeding values are a draft under review** and aren't in this release.
@@ -138,11 +138,9 @@ The models need the private data; the
 
 ## How it was built
 
-I designed CROSSR, chose the questions and the tests, and built it between July and November 2026
-over about 355 commits in a private repository. This is a cleaned public copy of that history,
-with the data and a few private files removed. I wrote it with AI coding assistants (Claude), and
-every result here is checked by the tests in this repository and written up in the
-[technical report](docs/TECHNICAL_REPORT.md).
+I designed CROSSR, chose the questions and the tests, and built it between July and November 2026.
+I wrote it with AI coding assistants (Claude and Cursor), and every result here is checked by the
+tests in this repository and written up in the [technical report](docs/TECHNICAL_REPORT.md).
 
 ## Layout
 

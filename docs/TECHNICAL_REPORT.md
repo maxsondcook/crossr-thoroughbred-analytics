@@ -162,7 +162,7 @@ association, not a causal effect of the mating.
 ## 6. Limits
 
 - **Single horses are hard to price.** Within one sale session, R² is only 0.10–0.33. What
-  separates neighbouring horses (conformation, vet reports) isn't in any catalog column.
+  separates neighbouring horses (conformation, vet reports) isn't in the data.
 - **There's no licensed stud-fee source.** Earlier foals' prices stand in for market
   standing.
 - **The 2-year-old model is weak** without breeze times (R² 0.37).
