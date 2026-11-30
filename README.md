@@ -6,8 +6,7 @@
 range that holds 80% of the time.** Trained on two decades of Keeneland, Fasig-Tipton and OBS sale
 results using licensed data only, and tested on five years it never saw.
 
-**[Try the live demo →](https://crossr.up.railway.app)** (every horse in it is
-invented; the real data stays private) · **[Technical report](docs/TECHNICAL_REPORT.md)**
+**[Try the live site →](https://crossr.up.railway.app)** · **[Technical report](docs/TECHNICAL_REPORT.md)**
 
 ![The app: mating suggestions, a hypothetical foal, and a sale lot with the model's pre-sale estimate](docs/images/demo.gif)
 
@@ -91,7 +90,7 @@ pedigree inputs only, placement only, and both: within a single session, pedigre
 
 ```
 Next.js (web/)  →  FastAPI (crossr_api/)  →  Postgres (licensed v2 schema, db/)
-                                          ↘  invented demo catalog for visitors without access
+                                          ↘  invented demo catalog for local runs without the data
 ```
 
 The licensed database ([`db/crossr2_schema.sql`](db/crossr2_schema.sql), 26 tables) is loaded by
@@ -102,7 +101,7 @@ in SQL ([`db/crossr2_transform.sql`](db/crossr2_transform.sql)).
 
 The licensed Equibase Data Hub (2023), IFHA graded-stakes results, Keeneland / Fasig-Tipton / OBS
 sale results, hand-typed pedigrees, and The Jockey Club's Report of Mares Bred. The data itself
-isn't in this repository and isn't republished.
+isn't in this repository.
 
 ## Run it
 

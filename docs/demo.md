@@ -1,7 +1,9 @@
 # Portfolio demonstration
 
-The demonstration is the same Next.js application and the same API routes. For anyone who isn't
-an approved user, those routes read `crossr_core/demo_catalog.py` instead of Postgres.
+The demonstration is the same Next.js application and the same API routes, run locally without
+the private data. On a locked site (`CROSSR_LOCK=1`), anyone who isn't the owner also gets it: the
+routes read `crossr_core/demo_catalog.py` instead of Postgres. The public site runs unlocked and
+serves the licensed database to every visitor.
 
 Every horse, race and sale in that module was invented for the demo. The API sets
 `synthetic: true`, `data_scope: "synthetic_portfolio"` and a `disclosure` string on the payloads,

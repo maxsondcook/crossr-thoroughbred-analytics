@@ -256,15 +256,16 @@ def _clear_session(response: Response):
 
 
 def _historical(request: Request) -> bool:
-    """Historical Postgres only for the owner or an internal job.
+    """Whether this caller is served the licensed database instead of the demo catalog.
 
-    With no owner configured (local development) the existing routes stay as they
-    are. Once CROSSR_OWNER_EMAILS is set, every other caller — including an
-    approved reviewer — is served crossr_core.demo_catalog and cannot fall through.
+    A public site (CROSSR_LOCK=0) serves it to every visitor, signed in or not. With no owner
+    configured (local development) the routes also use it. On a locked site only the owner and
+    internal jobs see it; every other caller, including an approved reviewer, is served
+    crossr_core.demo_catalog and cannot fall through.
     """
     if getattr(request.state, "crossr_service", False):
         return True
-    if not access_svc.owner_emails():
+    if not access_svc.owner_emails() or not access_svc.lock_enabled():
         return True
     user = getattr(request.state, "crossr_user", None) or {}
     return bool(user) and access_svc.is_owner(user.get("email"))
